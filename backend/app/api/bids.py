@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 import uuid
 
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import and_, exists, func, or_, select
@@ -29,13 +29,18 @@ class BidDeleteIn(BaseModel):
     reason: str | None = Field(default=None, max_length=1000)
 
 
+CONCURRENT_EDIT_MESSAGE="Someone saved this after you opened it. Reload to see their changes, or save again to overwrite."
+
+def _check_bid_version(bid,expected,force):
+    if not force and (expected is None or expected != (bid.updated_at or bid.created_at)):
+        raise HTTPException(409,detail={"error":"conflict","message":CONCURRENT_EDIT_MESSAGE})
+
+
 def _delete_permissions(bid, user, submitted_count):
-    control = True
-    can_delete = submitted_count == 0
-    reason = None
-    if submitted_count:
-        reason = f"This bid has {submitted_count} submitted compliance request(s) and cannot be moved to Trash."
-    return can_delete, control, reason
+    creator_name=(bid.created_by_name or "").strip()
+    entered_name=(current_entered_by.get() or "").strip()
+    can_delete=bool(creator_name and entered_name and creator_name.casefold()==entered_name.casefold())
+    return can_delete, True, None if can_delete else "Only the bid creator can move it to Trash."
 
 
 def _checklist_rollups(db:Session,bid_ids:list[int],exclude_drafts:bool=False)->dict[int,dict]:
@@ -129,35 +134,6 @@ def _check_duplicate(db,rfp_number,exclude_bid_id=None):
     return db.scalar(statement) is not None
 
 
-def _validate_create_dates(data):
-    today=datetime.now(ZoneInfo("Asia/Kolkata")).date()
-    fields=[]
-    if data.submission_deadline<today:
-        fields.append({"loc":["submission_deadline"],"msg":"Bid submission date cannot be before today when creating a bid","type":"date_from_past"})
-    if data.tender_opening_date<today:
-        fields.append({"loc":["tender_opening_date"],"msg":"Bid opening date cannot be before today when creating a bid","type":"date_from_past"})
-    if fields:
-        raise HTTPException(status_code=422,detail={"error":"validation_error","message":"Correct the date fields and try again","fields":fields})
-
-
-def _validate_update_dates(bid,changes):
-    published=changes.get("rfp_published_date",bid.rfp_published_date)
-    submission=changes.get("submission_deadline",bid.submission_deadline)
-    opening=changes.get("tender_opening_date",bid.tender_opening_date)
-    meeting=None if changes.get("prebid_meeting_na") is True else changes.get("prebid_meeting_date",bid.prebid_meeting_date)
-    query=None if changes.get("prebid_query_na") is True else changes.get("prebid_query_deadline",bid.prebid_query_deadline)
-    fields=[]
-    if published and submission and published>submission:
-        fields.append({"loc":["rfp_published_date"],"msg":"RFP published date must be on or before bid submission date","type":"date_order"})
-    if submission and opening and submission>opening:
-        fields.append({"loc":["tender_opening_date"],"msg":"Bid opening date must be on or after bid submission date","type":"date_order"})
-    if published and submission:
-        for name,value in (("prebid_meeting_date",meeting),("prebid_query_deadline",query)):
-            if value and not published<=value<=submission:
-                fields.append({"loc":[name],"msg":f"{name} must be between RFP published date and bid submission date","type":"date_range"})
-    if fields:
-        raise HTTPException(status_code=422,detail={"error":"validation_error","message":"Correct the date fields and try again","fields":fields})
-
 
 @router.get("/check-rfp")
 def check_rfp(rfp_number:str=Query(min_length=1,max_length=120),exclude_bid_id:int|None=None,db:Session=Depends(get_db),user:User=Depends(current_user)):
@@ -172,11 +148,11 @@ def list_bid_trash(page:int=1,page_size:int=20,db:Session=Depends(get_db),user:U
     total=db.scalar(select(func.count()).select_from(statement.subquery())) or 0
     rows=db.execute(statement.order_by(Bid.deleted_at.desc()).offset((page-1)*page_size).limit(page_size)).all()
     stats=bid_request_stats(db,[bid.id for bid,_ in rows])
-    return {"items":[{"id":bid.id,"client_name":bid.client_name,"project_title":bid.project_title,"rfp_reference":bid.rfp_reference,"submission_deadline":bid.submission_deadline.isoformat() if bid.submission_deadline else None,"delete_reason":bid.delete_reason,"deleted_at":bid.deleted_at.isoformat() if bid.deleted_at else None,"deleted_by_name":name or "Unknown user",**stats.get(bid.id,{"draft_request_count":0,"submitted_request_count":0,"file_count":0})} for bid,name in rows],"page":page,"page_size":page_size,"total":total,"pages":(total+page_size-1)//page_size}
+    return {"items":[{"id":bid.id,"client_name":bid.client_name,"project_title":bid.project_title,"rfp_reference":bid.rfp_reference,"submission_deadline":bid.submission_deadline.isoformat() if bid.submission_deadline else None,"delete_reason":bid.delete_reason,"deleted_at":bid.deleted_at.isoformat() if bid.deleted_at else None,"deleted_by_name":name or "Unknown user","created_by_name":bid.created_by_name,"updated_by_name":bid.updated_by_name,"updated_at":(bid.updated_at or bid.created_at).isoformat() if (bid.updated_at or bid.created_at) else None,**stats.get(bid.id,{"draft_request_count":0,"submitted_request_count":0,"file_count":0})} for bid,name in rows],"page":page,"page_size":page_size,"total":total,"pages":(total+page_size-1)//page_size}
 
 
 @router.get("",response_model=list[BidOut])
-def list_bids(search:str|None=None,q:str|None=None,date_from:date|None=None,date_to:date|None=None,client:str|None=None,request_type:str|None=None,tab:str|None=None,status:str|None=None,bid_status:BidStatus|None=None,checklist_bucket:str|None=None,submission_month:str|None=None,overdue:bool|None=None,db:Session=Depends(get_db),user:User=Depends(current_user)):
+def list_bids(search:str|None=None,q:str|None=None,date_from:date|None=None,date_to:date|None=None,client:str|None=None,request_type:str|None=None,tab:str|None=None,status:str|None=None,bid_status:BidStatus|None=None,checklist_bucket:str|None=None,submission_month:str|None=None,overdue:bool|None=None,db:Session=Depends(get_db),user:User=Depends(current_user),entered_by:str=Depends(require_entered_by)):
     search=(search or q or "").strip()
     statement=select(Bid).options(selectinload(Bid.requests),selectinload(Bid.rfp_document),selectinload(Bid.creator)).where(bid_visibility_clause(user))
     if bid_status:statement=statement.where(Bid.bid_status==bid_status)
@@ -254,9 +230,6 @@ async def _parse_create_bid(request:Request):
 @router.post("",response_model=BidOut,status_code=201,dependencies=[Depends(require_entered_by)])
 async def create_bid(request:Request,db:Session=Depends(get_db),user:User=Depends(current_user)):
     data,uploaded,raw,file_info=await _parse_create_bid(request)
-    if data.bid_status==BidStatus.SUBMITTED and not uploaded:
-        raise HTTPException(422,detail={"error":"rfp_required","message":"Attach the RFP before marking this bid as Submitted"})
-    _validate_create_dates(data)
     values=data.model_dump()
     if _check_duplicate(db,values["rfp_reference"]):
         raise HTTPException(409,detail={"error":"conflict","message":"An active bid already uses this RFP number"})
@@ -284,7 +257,7 @@ async def create_bid(request:Request,db:Session=Depends(get_db),user:User=Depend
 
 
 @router.get("/{bid_id}",response_model=BidDetailOut)
-def get_bid(bid_id:int,db:Session=Depends(get_db),user:User=Depends(current_user)):
+def get_bid(bid_id:int,db:Session=Depends(get_db),user:User=Depends(current_user),entered_by:str=Depends(require_entered_by)):
     bid=db.scalar(select(Bid).options(selectinload(Bid.requests),selectinload(Bid.rfp_document),selectinload(Bid.creator)).where(Bid.id==bid_id,bid_visibility_clause(user)))
     if not bid:
         deleted=db.scalar(select(Bid).where(Bid.id==bid_id,Bid.deleted_at.is_not(None)))
@@ -295,15 +268,17 @@ def get_bid(bid_id:int,db:Session=Depends(get_db),user:User=Depends(current_user
 
 
 def _owned_bid_for_rfp_write(db:Session,bid_id:int,user:User)->Bid:
-    bid=get_active_bid(db,bid_id)
+    bid=db.scalar(select(Bid).where(Bid.id==bid_id,active_bid_clause()).with_for_update())
     if bid is None:
         raise HTTPException(404,detail={"error":"not_found","message":"Bid not found"})
     return bid
 
 
 @router.post("/{bid_id}/rfp",dependencies=[Depends(require_entered_by)])
-async def upload_bid_rfp(bid_id:int,file:UploadFile=File(...),db:Session=Depends(get_db),user:User=Depends(current_user)):
+async def upload_bid_rfp(bid_id:int,file:UploadFile=File(...),updated_at:str|None=Form(None),force:bool=Form(False),db:Session=Depends(get_db),user:User=Depends(current_user)):
     bid=_owned_bid_for_rfp_write(db,bid_id,user)
+    expected=datetime.fromisoformat(updated_at.replace("Z","+00:00")) if updated_at else None
+    _check_bid_version(bid,expected,force)
     bid.updated_by_name=current_entered_by.get();bid.updated_at=datetime.now(timezone.utc)
     raw=await file.read(MAX_RFP_BYTES+1)
     try:
@@ -329,7 +304,7 @@ async def upload_bid_rfp(bid_id:int,file:UploadFile=File(...),db:Session=Depends
     db.refresh(bid)
     if old_stored:unlink_stored_files([old_stored])
     document=bid.rfp_document
-    return {"id":document.id,"filename":document.original_name,"size":document.size,"uploaded_at":document.uploaded_at.isoformat()}
+    return {"id":document.id,"filename":document.original_name,"size":document.size,"uploaded_at":document.uploaded_at.isoformat(),"updated_at":bid.updated_at.isoformat() if bid.updated_at else None}
 
 
 @router.get("/{bid_id}/rfp/download")
@@ -344,8 +319,10 @@ def download_bid_rfp(bid_id:int,db:Session=Depends(get_db),user:User=Depends(cur
 
 
 @router.delete("/{bid_id}/rfp",status_code=204,dependencies=[Depends(require_entered_by)])
-def remove_bid_rfp(bid_id:int,db:Session=Depends(get_db),user:User=Depends(current_user)):
+def remove_bid_rfp(bid_id:int,updated_at:str|None=None,force:bool=False,db:Session=Depends(get_db),user:User=Depends(current_user)):
     bid=_owned_bid_for_rfp_write(db,bid_id,user)
+    expected=datetime.fromisoformat(updated_at.replace("Z","+00:00")) if updated_at else None
+    _check_bid_version(bid,expected,force)
     bid.updated_by_name=current_entered_by.get();bid.updated_at=datetime.now(timezone.utc)
     document=bid.rfp_document
     if not document:raise HTTPException(404,detail={"error":"not_found","message":"No RFP file is attached to this bid"})
@@ -359,9 +336,11 @@ def remove_bid_rfp(bid_id:int,db:Session=Depends(get_db),user:User=Depends(curre
 def move_bid_to_trash(bid_id:int,data:BidDeleteIn|None=Body(default=None),db:Session=Depends(get_db),user:User=Depends(current_user)):
     bid=get_active_bid(db,bid_id)
     if bid is None:raise HTTPException(404,detail={"error":"not_found","message":"Bid not found"})
+    creator_name=(bid.created_by_name or "").strip()
+    entered_name=(current_entered_by.get() or "").strip()
+    if not creator_name or creator_name.casefold()!=entered_name.casefold():
+        raise HTTPException(403,detail={"error":"forbidden","message":"Only the bid creator can move it to Trash"})
     submitted_count=db.scalar(select(func.count(ComplianceRequest.id)).where(ComplianceRequest.bid_id==bid.id,ComplianceRequest.status!=RequestStatus.DRAFT)) or 0
-    if submitted_count:
-        raise HTTPException(409,detail={"error":"conflict","message":f"This bid has {submitted_count} submitted compliance request(s) and cannot be moved to Trash.","submitted_request_count":submitted_count})
     reason=(data.reason or "").strip() if data else ""
     bid.deleted_at=datetime.now(timezone.utc);bid.deleted_by=user.id;bid.delete_reason=reason or None
     db.add(AuditLog(user_id=user.id,action="BID_MOVED_TO_TRASH",entity_type="Bid",entity_id=bid.id,detail={"rfp_reference":bid.rfp_reference,"delete_reason":bid.delete_reason,"draft_request_count":int(db.scalar(select(func.count(ComplianceRequest.id)).where(ComplianceRequest.bid_id==bid.id,ComplianceRequest.status==RequestStatus.DRAFT)) or 0),"submitted_request_count":int(submitted_count)}))
@@ -386,6 +365,8 @@ def restore_bid(bid_id:int,db:Session=Depends(get_db),user:User=Depends(current_
 def permanently_delete_bid_route(bid_id:int,db:Session=Depends(get_db),user:User=Depends(current_user)):
     bid=db.get(Bid,bid_id)
     if bid is None:raise HTTPException(404,detail={"error":"not_found","message":"Bid not found"})
+    if user.role.name!="ADMIN":
+        raise HTTPException(403,detail={"error":"forbidden","message":"Only admins can permanently delete bids"})
     if bid.deleted_at is None:
         raise HTTPException(409,detail={"error":"conflict","message":"Only bids in Trash can be permanently deleted"})
     permanently_delete_bid(db,bid.id,user.id)
@@ -452,12 +433,11 @@ def set_checklist_applicability(bid_id:int,data:BidChecklistNAIn,db:Session=Depe
 @router.put("/{bid_id}",response_model=BidOut,dependencies=[Depends(require_entered_by)])
 @router.patch("/{bid_id}",response_model=BidOut,dependencies=[Depends(require_entered_by)])
 def update_bid(bid_id:int,data:BidUpdate,db:Session=Depends(get_db),user:User=Depends(current_user)):
-    bid=get_active_bid(db,bid_id)
+    bid=db.scalar(select(Bid).where(Bid.id==bid_id,active_bid_clause()).with_for_update())
     if not bid:
         raise HTTPException(404,detail={"error":"not_found","message":"Bid not found"})
-    changes=data.model_dump(exclude_unset=True)
-    if changes.get("bid_status")==BidStatus.SUBMITTED and not bid.rfp_document:
-        raise HTTPException(422,detail={"error":"rfp_required","message":"Attach the RFP before marking this bid as Submitted"})
+    _check_bid_version(bid,data.updated_at,data.force)
+    changes=data.model_dump(exclude_unset=True,exclude={"updated_at","force"})
     if bid.status.upper() in {"COMPLETED","CLOSED"} and any(key != "bid_status" for key in changes):
         raise HTTPException(409,detail={"error":"conflict","message":"Only open bids can be edited"})
 
@@ -472,9 +452,7 @@ def update_bid(bid_id:int,data:BidUpdate,db:Session=Depends(get_db),user:User=De
     if "rfp_reference" in changes and _check_duplicate(db,changes["rfp_reference"],exclude_bid_id=bid.id):
         raise HTTPException(409,detail={"error":"conflict","message":"An active bid already uses this RFP number"})
     # A status-only edit does not change any dates; don't block it because an
-    # older bid has dates that would fail today's edit-time validation.
-    if any(key != "bid_status" for key in changes):
-        _validate_update_dates(bid,changes)
+    bid.updated_by_name=current_entered_by.get()
     previous_bid_status=bid.bid_status.value if hasattr(bid.bid_status,"value") else bid.bid_status
     next_bid_status=changes.get("bid_status")
     for key,value in changes.items():

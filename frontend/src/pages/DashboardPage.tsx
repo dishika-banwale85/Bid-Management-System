@@ -1,7 +1,7 @@
 import {useEffect, useMemo, useState} from 'react';
 import {useNavigate, useSearchParams} from 'react-router-dom';
 import {useQuery} from '@tanstack/react-query';
-import {Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, BriefcaseBusiness, CalendarDays, CheckCircle2, ClipboardList, Clock3, FileCheck2, RefreshCw} from 'lucide-react';
+import {Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, BriefcaseBusiness, CalendarDays, ClipboardList, Clock3, FileCheck2, RefreshCw} from 'lucide-react';
 import {Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis} from 'recharts';
 import {api} from '../api/client';
 import type {User} from '../api/client';
@@ -36,12 +36,10 @@ export default function DashboardPage({user,enteredName=''}:Props){
  const bidsUrl=(extra:Record<string,string>={})=>`/bids?${filterQuery(extra)}`;
  const requestsUrl=(extra:Record<string,string>={})=>`/requests?${filterQuery(extra)}`;
  const role=user?.role||'';
- const approvalUrl=role==='PACE_COORDINATOR'?requestsUrl({status:'IN_APPROVAL'}):requestsUrl({status:'IN_APPROVAL'});
  const cards=[
   {key:'bids',label:'Bids',icon:BriefcaseBusiness,color:'#f4c75e',to:bidsUrl(),data:data?.kpis?.bids},
   {key:'requests',label:'Compliance requests',icon:ClipboardList,color:'#61d2c5',to:requestsUrl(),data:data?.kpis?.requests},
   {key:'overdue',label:'Overdue',icon:AlertTriangle,color:'#ff9c91',to:bidsUrl({overdue:'true'}),data:data?.kpis?.overdue},
-  {key:'approvals',label:'Approvals',icon:CheckCircle2,color:'#b8a9ff',to:approvalUrl,data:data?.kpis?.approvals},
  ];
  const commonLoader=query.isLoading||!data;
  if(query.error)return <div className="dash-card mx-auto mt-10 max-w-xl p-8 text-center"><h1 className="text-lg font-bold text-[#102747]">Dashboard could not load</h1><p className="mt-2 text-sm text-slate-500">Your dashboard data is temporarily unavailable.</p><button className="btn secondary mt-4" onClick={()=>window.location.reload()}><RefreshCw size={14}/>Retry</button></div>;

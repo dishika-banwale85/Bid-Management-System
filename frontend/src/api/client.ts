@@ -7,7 +7,7 @@ export type User={id:number;name:string;email:string;role:Role};
 export type BidStatus='SUBMITTED'|'NOT_SUBMITTED'|'WIN'|'WITHDRAW'|'LOSE';
 export type BidRfp={id:number;filename:string;size:number;uploaded_at:string};
 export type Bid={id:number;client_name:string;department:string|null;rfp_reference:string;rfp_number:string;project_title:string|null;rfp_published_date:string|null;client_address:string|null;prebid_query_deadline:string|null;prebid_meeting_date:string|null;prebid_query_na:boolean;prebid_meeting_na:boolean;tender_opening_date:string|null;submission_deadline:string|null;status:string;bid_status:BidStatus;rfp:BidRfp|null;created_by_name?:string|null;updated_by_name?:string|null;updated_at?:string|null;can_manage_bid:boolean;request_count:number;completed_count:number;progress:number;checklist_percent:number;missing_count:number;can_delete:boolean;can_delete_control:boolean;delete_blocked_reason:string|null;draft_request_count:number;submitted_request_count:number;file_count:number};
-export type TrashBid={id:number;client_name:string;project_title:string|null;rfp_reference:string;submission_deadline:string|null;delete_reason:string|null;deleted_at:string;deleted_by_name:string;draft_request_count:number;submitted_request_count:number;file_count:number};
+export type TrashBid={id:number;client_name:string;project_title:string|null;rfp_reference:string;submission_deadline:string|null;delete_reason:string|null;deleted_at:string;deleted_by_name:string;created_by_name?:string|null;updated_by_name?:string|null;updated_at?:string|null;draft_request_count:number;submitted_request_count:number;file_count:number};
 export type BidChecklistDocument={key:string;label:string;attached:boolean;document_id:number|null;filename:string|null};
 export type BidChecklistRequest={request_id:number|null;status:string;documents:BidChecklistDocument[]};
 export type BidChecklistType={request_type:string;label:string;applicable:boolean;state:string;requests:BidChecklistRequest[];required_count:number;attached_count:number};
@@ -24,12 +24,12 @@ export const fetchBid=(id:number)=>api.get(`/bids/${id}`).then(r=>r.data);
 export const fetchBidChecklist=(id:number)=>api.get<BidChecklist>(`/bids/${id}/checklist`).then(r=>r.data);
 export const setChecklistApplicable=(id:number,request_type:string,applicable:boolean)=>api.put<BidChecklist>(`/bids/${id}/checklist/na`,{request_type,applicable}).then(r=>r.data);
 export const createBid=(data:Record<string,unknown>,rfpFile?:File|null)=>{const form=new FormData();form.append('bid_data',JSON.stringify(data));if(rfpFile)form.append('rfp_file',rfpFile);return api.post<Bid>('/bids',form).then(r=>r.data);};
-export const updateBidStatus=(id:number,bid_status:BidStatus)=>api.patch<Bid>(`/bids/${id}`,{bid_status}).then(r=>r.data);
-export const uploadBidRfp=(id:number,file:File)=>{const form=new FormData();form.append('file',file);return api.post<BidRfp>(`/bids/${id}/rfp`,form).then(r=>r.data);};
-export const deleteBidRfp=(id:number)=>api.delete(`/bids/${id}/rfp`);
+export const updateBidStatus=(id:number,bid_status:BidStatus,updated_at?:string|null,force=false)=>api.patch<Bid>('/bids/'+id,{bid_status,updated_at,force}).then(r=>r.data);
+export const uploadBidRfp=(id:number,file:File,updated_at?:string|null,force=false)=>{const form=new FormData();form.append('file',file);if(updated_at)form.append('updated_at',updated_at);form.append('force',String(force));return api.post<BidRfp&{updated_at?:string|null}>('/bids/'+id+'/rfp',form).then(r=>r.data);};
+export const deleteBidRfp=(id:number,updated_at?:string|null,force=false)=>api.delete('/bids/'+id+'/rfp',{params:{updated_at,force}});
 export const downloadBidRfp=(id:number)=>api.get<Blob>(`/bids/${id}/rfp/download`,{responseType:'blob'}).then(r=>r.data);
 export const checkRfpNumber=(rfp_number:string,exclude_bid_id?:number)=>api.get<{exists:boolean;message:string|null}>('/bids/check-rfp',{params:{rfp_number,exclude_bid_id}}).then(r=>r.data);
-export const updateBid=(id:number,data:Record<string,unknown>)=>api.put<Bid>(`/bids/${id}`,data).then(r=>r.data);
+export const updateBid=(id:number,data:Record<string,unknown>,updated_at?:string|null,force=false)=>api.put<Bid>('/bids/'+id,{...data,updated_at,force}).then(r=>r.data);
 export const fetchRequest=(id:number)=>api.get<ComplianceRequest>(`/requests/${id}`).then(r=>r.data);
 export const fetchDrafts=()=>api.get<{items:Array<{id:number;bid_id:number;bid_name:string;type:string;status:string;document_count:number;updated_at:string}>;total:number}>('/requests',{params:{mine:true,status:'DRAFT',page:1,page_size:100}}).then(r=>r.data.items);
 export const fetchTrash=(page=1,page_size=50)=>api.get<{items:TrashBid[];total:number;page:number;pages:number}>('/bids/trash',{params:{page,page_size}}).then(r=>r.data);
@@ -40,7 +40,7 @@ export const emptyTrash=()=>api.post<{deleted_count:number}>('/admin/trash/empty
 export const deleteDraftRequest=(id:number)=>api.delete(`/requests/${id}`);
 export const fetchNotifications=()=>api.get('/notifications').then(r=>r.data);
 export const createRequest=(data:{bid_id:number;type:string;form_data:Record<string,unknown>})=>api.post('/requests',data).then(r=>r.data as ComplianceRequest);
-export const updateRequest=(id:number,form_data:Record<string,unknown>)=>api.put(`/requests/${id}`,{form_data}).then(r=>r.data as ComplianceRequest);
+export const updateRequest=(id:number,form_data:Record<string,unknown>,updated_at?:string|null,force=false)=>api.put('/requests/'+id,{form_data,updated_at,force}).then(r=>r.data as ComplianceRequest);
 export async function uploadDocument(id:number,category:string,file:File,onProgress?:(percent:number)=>void){const data=new FormData();data.append('document_type',category);data.append('category',category);data.append('file',file);return (await api.post<{id:number;category:string;filename:string;version:number}>(`/requests/${id}/documents`,data,{onUploadProgress:event=>{if(event.total)onProgress?.(Math.round(event.loaded*100/event.total))}})).data;}
 export async function parseChecklist(file:File,requestType:string){const data=new FormData();data.append('file',file);data.append('request_type',requestType);return (await api.post<{status:'OK'|'PARTIAL'|'NONE';fields:Record<string,any>;missing:string[]}>('/requests/parse-checklist',data)).data;}
 export const submitRequest=(id:number)=>api.post(`/requests/${id}/submit`).then(r=>r.data);

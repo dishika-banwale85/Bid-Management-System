@@ -198,30 +198,6 @@ def dashboard(
     # pending_request_ids = {request_id for request_id, _ in active_rows}
     # approvals = len(request_ids & pending_request_ids)
     # previous_approvals = len(previous_request_ids & pending_request_ids)
-    def pace_approval_counts_for(requests):
-        matching = [
-            req for req in requests
-            if req.status != RequestStatus.DRAFT
-            and req.type == "OMS_PACE_REDFLAG"
-            and (req.form_data or {}).get("pace_created") == "Yes"
-        ]
-        return {
-            "pending": sum(
-                1 for req in matching
-                if (req.form_data or {}).get("approval_status") == "PENDING"
-            ),
-            "approved": sum(
-                1 for req in matching
-                if (req.form_data or {}).get("approval_status") == "APPROVED"
-            ),
-        }
-
-    pace_approval_counts = pace_approval_counts_for(selected_requests)
-    previous_pace_approval_counts = pace_approval_counts_for(previous_requests)
-    approvals = pace_approval_counts["pending"]
-    previous_approvals = previous_pace_approval_counts["pending"]
-
-    
 
     def overdue_sets(requests, bids):
         bid_overdue = [b for b in bids if b.submission_deadline < today and _effective_bid_status(b, requests_by_bid.get(b.id, [])) != "COMPLETED"]
@@ -323,12 +299,10 @@ def dashboard(
     bids_spark = weekly_sparkline(current_spark_bids, lambda row: _created_date(row.created_at))
     requests_spark = weekly_sparkline(current_spark_requests, lambda row: _created_date(row.created_at))
     overdue_spark = [overdue_value for _ in range(12)]
-    approvals_spark = [approvals for _ in range(12)]
     kpis = {
         "bids": _kpi(len(selected_bids), len(previous_bids), bids_spark),
         "requests": _kpi(len(selected_requests), len(previous_requests), requests_spark),
         "overdue": _kpi(overdue_value, previous_overdue_value, overdue_spark),
-        "approvals": _kpi(approvals, previous_approvals, approvals_spark),
     }
 
     # Keep the original endpoint fields for existing dashboard consumers.
@@ -357,8 +331,8 @@ def dashboard(
     client_options = sorted({bid.client_name for bid in all_bids if bid.client_name})
 
     return {
-        "counts": {"total_bids": len(selected_bids), "total_requests": len(selected_requests), "requests_by_status": statuses, "pending_approvals_for_me": approvals, "overdue_refunds": len(overdue_refunds), "deadlines_next_7_days": sum(1 for row in upcoming_deadlines if 0 <= row["days_until"] <= 7)},
-        "bids": len(selected_bids), "requests": len(selected_requests), "pending_approvals": approvals,
+        "counts": {"total_bids": len(selected_bids), "total_requests": len(selected_requests), "requests_by_status": statuses, "overdue_refunds": len(overdue_refunds), "deadlines_next_7_days": sum(1 for row in upcoming_deadlines if 0 <= row["days_until"] <= 7)},
+        "bids": len(selected_bids), "requests": len(selected_requests),
         "upcoming_deadlines": len(upcoming_deadlines), "recent_bids": [{**row, "request_count": sum(req.bid_id == row["id"] for req in selected_requests)} for row in legacy_checklist[:6]],
         "checklist": legacy_checklist,
         "upcoming_deadline_items": upcoming_deadlines,
@@ -368,7 +342,6 @@ def dashboard(
         "pagination": {"page": page, "page_size": page_size, "total": page_total, "pages": (page_total+page_size-1)//page_size},
         "filters": {"date_from": start.isoformat(), "date_to": end.isoformat(), "client": client, "request_type": request_type, "tab": tab, "clients": client_options},
         "kpis": kpis,
-        "pace_approval_counts": pace_approval_counts,
         "bids_by_status": bids_by_status,
         "requests_by_type": requests_by_type_data,
         "completion_buckets": completion_buckets,

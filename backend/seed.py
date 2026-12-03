@@ -15,7 +15,7 @@ templates={"TENDER_FEE":("Tender Fee",[("Approval","APPROVAL","APPROVER",[])]),"
 "HR_DOCUMENTS":("HR Documents",[("Prepare HR certificate","ACTION","APPROVER",["attachment:hr_certificate"])])}
 form_models={"TENDER_FEE":TenderFeeData,"EMD_CHALLAN":EmdChallanData,"EMD_BG":EmdBgData,"FINANCIAL_DOCUMENTS":FinancialDocumentsData,"POWER_OF_ATTORNEY":PowerOfAttorneyData,"DECLARATION":DeclarationData,"HR_DOCUMENTS":HRDocumentsData}
 required_docs={"TENDER_FEE":["generated_challan","checklist"],"EMD_CHALLAN":["generated_challan","checklist"],"EMD_BG":["bg_format","checklist"],"FINANCIAL_DOCUMENTS":["rfp","ca_certificate"],"POWER_OF_ATTORNEY":["poa_format","executed_poa"],"DECLARATION":["required_document_format"],"HR_DOCUMENTS":["rfp"]}
-field_options={"documents_required":["Balance Sheet","Turnover Certificate","CA Certificate","Net Worth Certificate","Other"],"declaration_type":["Declaration","Undertaking","Self Declaration","Litigation","Blacklisting"],"certificate_type":["Manpower Certificate","On-Roll Certificate"]}
+field_options={"documents_required":["Balance Sheet","Turnover Certificate","CA Certificate","Net Worth Certificate","Income Tax Return (IT)","Other"],"declaration_type":["Declaration","Undertaking","Self Declaration","Litigation","Blacklisting"],"certificate_type":["Manpower Certificate","On-Roll Certificate"]}
 def field_type(field):
     annotation=str(field.annotation)
     if "date" in annotation:return "date"
@@ -54,6 +54,18 @@ with SessionLocal() as db:
                 form.fields=[field for field in form.fields if field.get("key")!="subject"]
                 for field in form.fields:
                     if field.get("key")=="declaration_type":field["options"]=field_options["declaration_type"]
+    financial_form=db.scalar(select(FormTemplate).where(FormTemplate.request_type=="FINANCIAL_DOCUMENTS"))
+    if financial_form:
+        fields=[dict(field) for field in (financial_form.fields or [])]
+        for field in fields:
+            if field.get("key")=="documents_required":
+                options=list(field.get("options") or [])
+                if "Income Tax Return (IT)" not in options:
+                    try:options.insert(options.index("Other"),"Income Tax Return (IT)")
+                    except ValueError:options.append("Income Tax Return (IT)")
+                    field["options"]=options
+                    financial_form.fields=fields
+                break
     # Retain the former prototype placeholders for history, but hide them from
     # current routing so only the named Step 3 contacts receive mail notices.
     legacy_names={"Finance Team","Declaration Contact One","Declaration Contact Two","Compliance Desk","HR Primary"}

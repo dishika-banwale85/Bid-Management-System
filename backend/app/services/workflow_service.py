@@ -13,15 +13,12 @@ DOCUMENT_LABELS={"generated_challan":"Generated Challan","checklist":"Checklist"
 
 def get_allowed_actions(req:ComplianceRequest,user:User)->list[str]:
     """Return request mutations available to any authenticated user."""
-    if req.type=="OMS_PACE_REDFLAG":
-        return ["EDIT","UPDATE","UPLOAD","SUBMIT"] if req.status==RequestStatus.DRAFT else (["EDIT","UPDATE"] if req.status==RequestStatus.SUBMITTED else [])
-    if req.status in (RequestStatus.DRAFT,RequestStatus.REJECTED):
-        actions=["EDIT","UPLOAD","SUBMIT"]
-        if req.status==RequestStatus.DRAFT:actions.append("DELETE")
-        return actions
+    actions=["EDIT","UPDATE","UPLOAD"]
+    if req.status==RequestStatus.DRAFT:
+        actions.append("DELETE")
     if req.status==RequestStatus.COMPLETED and req.type in ("EMD_CHALLAN","EMD_BG") and not req.refund_received_at:
-        return ["REFUND_RECEIVED"]
-    return []
+        actions.append("REFUND_RECEIVED")
+    return actions
 
 def require_action(req:ComplianceRequest,user:User,action:str)->None:
     if action not in get_allowed_actions(req,user):
@@ -52,12 +49,6 @@ def submit(db:Session,req:ComplianceRequest,user:User):
     with db.begin_nested():
         require_action(req,user,"SUBMIT")
         if req.status not in (RequestStatus.DRAFT,RequestStatus.REJECTED): raise HTTPException(409,detail={"error":"conflict","message":"Request cannot be submitted in its current status"})
-        validate_form(req)
-        have=set(db.scalars(select(Document.category).where(Document.request_id==req.id)).all())
-        form_template=db.scalar(select(FormTemplate).where(FormTemplate.request_type==req.type))
-        required=REQUIRED_DOCUMENTS.get(req.type,set())
-        missing=sorted(required-have)
-        if missing: raise HTTPException(422,detail={"error":"missing_attachments","message":"Upload all required attachments before submitting","missing":missing,"missing_labels":[DOCUMENT_LABELS.get(key,key.replace("_"," ").title()) for key in missing]})
         old=req.status;req.status=RequestStatus.SUBMITTED
         audit(db,user,"SUBMITTED",req,old,req.status,{})
     db.flush();return req

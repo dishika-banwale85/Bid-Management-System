@@ -19,26 +19,15 @@ from app.services.trash_service import unlink_stored_files
 router=APIRouter(prefix="/requests",tags=["requests"])
 ALLOWED={".pdf",".docx",".jpg",".jpeg",".png"}
 VALID_CATEGORIES={"generated_challan","checklist","bg_format","ca_certificate","final_approval","poa_format","executed_poa","required_document_format","rfp","ep_approval","bg_copy","rfp_format","financial_documents","signed_declaration","hr_certificate","OTHER"}
-MAX_DRAFT_TEXT_LENGTH=10000
-
-
-def _active_request(db:Session,request_id:int):
-    return db.scalar(select(ComplianceRequest).options(selectinload(ComplianceRequest.documents)).join(Bid).where(ComplianceRequest.id==request_id,active_request_bid_clause()))
+def _active_request(db:Session,request_id:int,lock:bool=False):
+    statement=select(ComplianceRequest).options(selectinload(ComplianceRequest.documents)).join(Bid).where(ComplianceRequest.id==request_id,active_request_bid_clause())
+    if lock:statement=statement.with_for_update(of=ComplianceRequest)
+    return db.scalar(statement)
 
 def _sanitize_draft_form(value):
-    """Trim draft strings without applying the strict per-request submission schema."""
     if not isinstance(value,dict):
         raise HTTPException(422,detail={"error":"validation_error","message":"form_data must be an object"})
-    def clean(item):
-        if isinstance(item,str):
-            item=item.strip()
-            if len(item)>MAX_DRAFT_TEXT_LENGTH:
-                raise HTTPException(422,detail={"error":"validation_error","message":f"Text fields cannot exceed {MAX_DRAFT_TEXT_LENGTH} characters"})
-            return item
-        if isinstance(item,list):return [clean(child) for child in item]
-        if isinstance(item,dict):return {str(key).strip():clean(child) for key,child in item.items()}
-        return item
-    return clean(value)
+    return value
 
 def _mail_tracking_dates(value,existing=None):
     result=dict(value or {});previous=existing or {}
@@ -48,10 +37,14 @@ def _mail_tracking_dates(value,existing=None):
     return result
 
 def _form_for_user(form,user,owner_id):
-    data=dict(form or {})
-    if "account_number" in data and user.id!=owner_id:
-        value=str(data["account_number"]);data["account_number"]="•"*max(0,len(value)-4)+value[-4:]
-    return data
+    return dict(form or {})
+
+CONCURRENT_EDIT_MESSAGE="Someone saved this after you opened it. Reload to see their changes, or save again to overwrite."
+
+def _check_request_version(req,expected,force):
+    stored=req.updated_at or req.created_at
+    if not force and (expected is None or expected != stored):
+        raise HTTPException(409,detail={"error":"conflict","message":CONCURRENT_EDIT_MESSAGE})
 def _detail(req,user):
     attempt=max((s.attempt for s in req.steps),default=0)
     active=next((s for s in req.steps if s.attempt==attempt and s.status==StepStatus.ACTIVE),None)
@@ -63,7 +56,7 @@ def _detail(req,user):
         latest[doc.category]=doc
     required_documents=[{"key":key,"label":DOCUMENT_LABELS.get(key,key.replace("_"," ").title()),"uploaded":key in latest,"document_id":latest[key].id if key in latest else None} for key in dict.fromkeys(keys)]
     creator_name=req.created_by_name or (req.creator.full_name if req.creator else None)
-    return {"id":req.id,"bid_id":req.bid_id,"bid_name":req.bid.client_name if req.bid else "","type":req.type,"status":req.status.value,"form_data":_form_for_user(req.form_data,user,req.created_by),"created_by":req.created_by,"created_by_name":creator_name,"updated_by_name":req.updated_by_name or creator_name,"created_at":req.created_at.isoformat(),"updated_at":req.updated_at.isoformat() if req.updated_at else None,"refund_received_at":req.refund_received_at.isoformat() if req.refund_received_at else None,"documents":[{"id":d.id,"category":d.category,"document_type":d.document_type,"filename":d.filename,"version":d.version,"uploaded_by":d.uploaded_by,"created_at":d.created_at.isoformat()} for d in sorted(req.documents,key=lambda x:(x.category,x.version))],"required_documents":required_documents,"allowed_actions":get_allowed_actions(req,user),"active_step_id":active.id if active else None,"workflow":[{"id":s.id,"step_id":s.step_id,"attempt":s.attempt,"status":s.status.value,"name":s.workflow_step.name,"step_order":s.workflow_step.step_order,"step_kind":s.workflow_step.step_kind.value,"assigned_role":s.workflow_step.assigned_role,"requires_fields":s.workflow_step.requires_fields or [],"acted_by":s.acted_by,"actor_name":s.actor.full_name if s.actor else None,"acted_at":s.acted_at.isoformat() if s.acted_at else None,"comment":s.comment,"extra_data":s.extra_data} for s in sorted(req.steps,key=lambda x:(x.attempt,x.workflow_step.step_order))],"attempt":attempt}
+    return {"id":req.id,"bid_id":req.bid_id,"bid_name":req.bid.client_name if req.bid else "","type":req.type,"status":req.status.value,"form_data":_form_for_user(req.form_data,user,req.created_by),"created_by":req.created_by,"created_by_name":creator_name,"updated_by_name":req.updated_by_name or creator_name,"created_at":req.created_at.isoformat(),"updated_at":(req.updated_at or req.created_at).isoformat() if (req.updated_at or req.created_at) else None,"refund_received_at":req.refund_received_at.isoformat() if req.refund_received_at else None,"documents":[{"id":d.id,"category":d.category,"document_type":d.document_type,"filename":d.filename,"version":d.version,"uploaded_by":d.uploaded_by,"created_at":d.created_at.isoformat()} for d in sorted(req.documents,key=lambda x:(x.category,x.version))],"required_documents":required_documents,"allowed_actions":get_allowed_actions(req,user),"active_step_id":active.id if active else None,"workflow":[{"id":s.id,"step_id":s.step_id,"attempt":s.attempt,"status":s.status.value,"name":s.workflow_step.name,"step_order":s.workflow_step.step_order,"step_kind":s.workflow_step.step_kind.value,"assigned_role":s.workflow_step.assigned_role,"requires_fields":s.workflow_step.requires_fields or [],"acted_by":s.acted_by,"actor_name":s.actor.full_name if s.actor else None,"acted_at":s.acted_at.isoformat() if s.acted_at else None,"comment":s.comment,"extra_data":s.extra_data} for s in sorted(req.steps,key=lambda x:(x.attempt,x.workflow_step.step_order))],"attempt":attempt}
 def _mail_contact_types(req,step=None):
     if req.type in ("TENDER_FEE","EMD_CHALLAN"):return ["PROCESSING"]
     if req.type=="EMD_BG":
@@ -99,7 +92,6 @@ def list_requests(page:int=1,page_size:int=20,status:str|None=None,request_type:
     from sqlalchemy import func
     from sqlalchemy.orm import selectinload
     page=max(1,page);page_size=min(100,max(1,page_size));q=select(ComplianceRequest).options(selectinload(ComplianceRequest.bid),selectinload(ComplianceRequest.documents)).where(request_visibility_clause(user),active_request_bid_clause())
-    if mine:q=q.where(ComplianceRequest.created_by==user.id)
     if status:q=q.where(ComplianceRequest.status==status)
     elif not mine:q=q.where(ComplianceRequest.status!=RequestStatus.DRAFT)
     if request_type:q=q.where(ComplianceRequest.type==request_type)
@@ -167,19 +159,14 @@ def delete_draft_request(request_id:int,db:Session=Depends(get_db),user:User=Dep
 
 @router.put("/{request_id}",dependencies=[Depends(require_entered_by)])
 def update_request(request_id:int,data:RequestUpdate,db:Session=Depends(get_db),user:User=Depends(current_user)):
-    req=_active_request(db,request_id)
+    req=_active_request(db,request_id,lock=True)
     if not req: raise HTTPException(404,detail={"error":"not_found","message":"Request not found"})
-    if req.type=="OMS_PACE_REDFLAG":
-        if req.status not in (RequestStatus.DRAFT,RequestStatus.SUBMITTED):raise HTTPException(409,detail={"error":"conflict","message":"This record cannot be updated in its current status"})
-        old_data=dict(req.form_data or {});new_data=_mail_tracking_dates(_sanitize_draft_form(data.form_data),old_data)
-        if req.status==RequestStatus.SUBMITTED:
-            try:new_data=OmsPaceRedflagData.model_validate(new_data).model_dump(mode="json")
-            except Exception as exc:raise HTTPException(422,detail={"error":"validation_error","message":"Form data is invalid","fields":exc.errors()})
-        req.form_data=new_data
-        db.add(AuditLog(user_id=user.id,action="OMS_PACE_REDFLAG_UPDATED",request_id=req.id,entity_type="ComplianceRequest",entity_id=req.id,old_status=req.status.value,new_status=req.status.value,detail={"old_values":old_data,"new_values":new_data}));db.commit();db.refresh(req);return _detail(req,user)
-    if req.status not in (RequestStatus.DRAFT,RequestStatus.REJECTED): raise HTTPException(409,detail={"error":"conflict","message":"Only draft or rejected requests can be edited"})
-    old=req.status;req.form_data=_mail_tracking_dates(_sanitize_draft_form(data.form_data),req.form_data);req.status=RequestStatus.DRAFT
-    db.add(AuditLog(user_id=user.id,action="DRAFT_SAVED",request_id=req.id,entity_id=req.id,old_status=old.value,new_status=req.status.value,detail={}));db.commit();db.refresh(req);return _detail(req,user)
+    _check_request_version(req,data.updated_at,data.force)
+    old_status=req.status.value
+    old_data=dict(req.form_data or {})
+    req.form_data=_mail_tracking_dates(_sanitize_draft_form(data.form_data),old_data)
+    req.updated_by_name=current_entered_by.get()
+    db.add(AuditLog(user_id=user.id,action="REQUEST_SAVED",request_id=req.id,entity_type="ComplianceRequest",entity_id=req.id,old_status=old_status,new_status=req.status.value,detail={}));db.commit();db.refresh(req);return _detail(req,user)
 
 @router.get("/{request_id}")
 def get_request(request_id:int,db:Session=Depends(get_db),user:User=Depends(current_user)):

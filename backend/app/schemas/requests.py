@@ -48,7 +48,7 @@ class EmdBgData(MailTrackingData):
 class FinancialDocumentsData(MailTrackingData):
     # Ignore legacy draft keys (such as the removed purpose field) on resubmit.
     model_config=ConfigDict(extra="ignore")
-    description:str=Field(min_length=1); documents_required:list[Literal["Balance Sheet","Turnover Certificate","CA Certificate","Net Worth Certificate","Other"]]=Field(min_length=1)
+    description:str=Field(min_length=1); documents_required:list[Literal["Balance Sheet","Turnover Certificate","CA Certificate","Net Worth Certificate","Income Tax Return (IT)","Other"]]=Field(min_length=1)
     financial_years:str=Field(min_length=1)
 class PowerOfAttorneyData(MailTrackingData):
     # Ignore the removed legacy fields when a saved draft is resubmitted.
@@ -102,7 +102,7 @@ class OmsPaceRedflagData(MailTrackingData):
         return self
 
 class RequestCreate(BaseModel): bid_id:int; type:Literal["TENDER_FEE","EMD_CHALLAN","EMD_BG","FINANCIAL_DOCUMENTS","POWER_OF_ATTORNEY","DECLARATION","HR_DOCUMENTS","OMS_PACE_REDFLAG"]; form_data:dict=Field(default_factory=dict)
-class RequestUpdate(BaseModel): form_data:dict
+class RequestUpdate(BaseModel): form_data:dict; updated_at:datetime|None=None; force:bool=False
 class LoginIn(BaseModel):
     email:EmailStr
     password:str
@@ -118,11 +118,11 @@ class BidIn(BaseModel):
     department:str|None=Field(default=None,max_length=160)
     rfp_reference:str=Field(validation_alias=AliasChoices("rfp_number","rfp_reference"),min_length=1,max_length=120)
     project_title:str=Field(min_length=1,max_length=250)
-    rfp_published_date:date
+    rfp_published_date:date|None=None
     submission_deadline:date
     tender_opening_date:date
-    prebid_meeting_date:date|None
-    prebid_query_deadline:date|None
+    prebid_meeting_date:date|None=None
+    prebid_query_deadline:date|None=None
     prebid_meeting_na:bool=False
     prebid_query_na:bool=False
     client_address:str=Field(min_length=1,max_length=500)
@@ -138,44 +138,11 @@ class BidIn(BaseModel):
     def trim_department(cls,value):
         return value.strip() if isinstance(value,str) else value
 
-    @field_validator("submission_deadline")
-    @classmethod
-    def submission_not_in_past(cls,value):
-        if value<datetime.now(ZoneInfo("Asia/Kolkata")).date():
-            raise ValueError("submission_deadline cannot be before today when creating a bid")
-        return value
-
-    @field_validator("tender_opening_date")
-    @classmethod
-    def opening_not_in_past(cls,value):
-        if value<datetime.now(ZoneInfo("Asia/Kolkata")).date():
-            raise ValueError("tender_opening_date cannot be before today when creating a bid")
-        return value
-
-    @model_validator(mode="after")
-    def deadlines(self):
-        errors=[]
-        if self.prebid_meeting_na:
-            self.prebid_meeting_date=None
-        elif self.prebid_meeting_date is None:
-            errors.append("prebid_meeting_date is required unless prebid_meeting_na is true")
-        if self.prebid_query_na:
-            self.prebid_query_deadline=None
-        elif self.prebid_query_deadline is None:
-            errors.append("prebid_query_deadline is required unless prebid_query_na is true")
-        if self.rfp_published_date>self.submission_deadline:
-            errors.append("rfp_published_date must be on or before submission_deadline")
-        if self.submission_deadline>self.tender_opening_date:
-            errors.append("tender_opening_date must be on or after submission_deadline")
-        for name,value in (("prebid_meeting_date",self.prebid_meeting_date),("prebid_query_deadline",self.prebid_query_deadline)):
-            if value and not self.rfp_published_date<=value<=self.submission_deadline:
-                errors.append(f"{name} must be between rfp_published_date and submission_deadline")
-        if errors:
-            raise ValueError("; ".join(errors))
-        return self
 
 class BidUpdate(BaseModel):
     model_config=ConfigDict(extra="ignore",populate_by_name=True)
+    updated_at:datetime|None=None
+    force:bool=False
     client_name:str|None=Field(default=None,min_length=1,max_length=200)
     department:str|None=Field(default=None,max_length=160)
     rfp_reference:str|None=Field(default=None,validation_alias=AliasChoices("rfp_number","rfp_reference"),min_length=1,max_length=120)
@@ -205,8 +172,8 @@ class BidOut(BaseModel):
     rfp_published_date:date|None
     submission_deadline:date
     tender_opening_date:date
-    prebid_meeting_date:date|None
-    prebid_query_deadline:date|None
+    prebid_meeting_date:date|None=None
+    prebid_query_deadline:date|None=None
     prebid_meeting_na:bool
     prebid_query_na:bool
     client_address:str|None

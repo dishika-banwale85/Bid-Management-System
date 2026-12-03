@@ -15,3 +15,7 @@ venv/
 
 .env.local
 *.tsbuildinfo
+
+venv/
+venv_backup/
+*.dump

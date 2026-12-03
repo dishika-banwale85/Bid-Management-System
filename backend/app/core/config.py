@@ -6,6 +6,12 @@ ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(ROOT / ".env")
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://bidease:bidease@db:5432/bidease")
+# Render commonly provides postgres:// or postgresql:// URLs. Use the installed
+# Psycopg 3 driver explicitly so SQLAlchemy does not look for psycopg2.
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgres://"):]
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgresql://"):]
 JWT_SECRET = os.getenv("JWT_SECRET", "local-only-change-this-secret")
 JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "480"))
 FRONTEND_ORIGIN = os.getenv("FRONTEND_ORIGIN", "http://localhost:5173")

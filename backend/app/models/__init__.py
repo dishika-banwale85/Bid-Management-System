@@ -66,6 +66,7 @@ class Bid(Base):
     submission_deadline: Mapped[datetime]=mapped_column(Date,index=True)
     status: Mapped[str]=mapped_column(String(40),default="IN_PROGRESS",index=True)
     bid_status: Mapped[BidStatus]=mapped_column(Enum(BidStatus,native_enum=False,create_constraint=True,name="bid_status_values",length=20),default=BidStatus.NOT_SUBMITTED,server_default="NOT_SUBMITTED",nullable=False,index=True)
+    is_draft: Mapped[bool]=mapped_column(Boolean,default=False,server_default="false",nullable=False)
     created_by: Mapped[int]=mapped_column(ForeignKey("users.id"),index=True)
     created_by_name: Mapped[str|None]=mapped_column(String(80),nullable=True)
     updated_by_name: Mapped[str|None]=mapped_column(String(80),nullable=True)

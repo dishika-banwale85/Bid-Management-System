@@ -101,8 +101,8 @@ class OmsPaceRedflagData(MailTrackingData):
         if self.prebid_mail_reshared=="No" and self.prebid_mail_to:raise ValueError("Mail sent to must be empty when Pre-bid mail is No")
         return self
 
-class RequestCreate(BaseModel): bid_id:int; type:Literal["TENDER_FEE","EMD_CHALLAN","EMD_BG","FINANCIAL_DOCUMENTS","POWER_OF_ATTORNEY","DECLARATION","HR_DOCUMENTS","OMS_PACE_REDFLAG"]; form_data:dict=Field(default_factory=dict)
-class RequestUpdate(BaseModel): form_data:dict; updated_at:datetime|None=None; force:bool=False
+class RequestCreate(BaseModel): bid_id:int; type:Literal["TENDER_FEE","EMD_CHALLAN","EMD_BG","FINANCIAL_DOCUMENTS","POWER_OF_ATTORNEY","DECLARATION","HR_DOCUMENTS","OMS_PACE_REDFLAG"]; form_data:dict=Field(default_factory=dict); mode:Literal["SAVE","DRAFT"]="DRAFT"
+class RequestUpdate(BaseModel): form_data:dict; mode:Literal["SAVE","DRAFT"]="DRAFT"; updated_at:datetime|None=None; force:bool=False
 class LoginIn(BaseModel):
     email:EmailStr
     password:str
@@ -127,6 +127,7 @@ class BidIn(BaseModel):
     prebid_query_na:bool=False
     client_address:str=Field(min_length=1,max_length=500)
     bid_status:BidStatus=BidStatus.NOT_SUBMITTED
+    mode:Literal["SAVE","DRAFT"]="SAVE"
 
     @field_validator("client_name","rfp_reference","project_title","client_address",mode="before")
     @classmethod
@@ -143,6 +144,7 @@ class BidUpdate(BaseModel):
     model_config=ConfigDict(extra="ignore",populate_by_name=True)
     updated_at:datetime|None=None
     force:bool=False
+    is_draft:bool|None=None
     client_name:str|None=Field(default=None,min_length=1,max_length=200)
     department:str|None=Field(default=None,max_length=160)
     rfp_reference:str|None=Field(default=None,validation_alias=AliasChoices("rfp_number","rfp_reference"),min_length=1,max_length=120)
@@ -179,6 +181,7 @@ class BidOut(BaseModel):
     client_address:str|None
     status:str
     bid_status:BidStatus=BidStatus.NOT_SUBMITTED
+    is_draft:bool=False
     rfp:dict|None=None
     created_by_name:str|None=None
     updated_by_name:str|None=None

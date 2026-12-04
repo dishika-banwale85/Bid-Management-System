@@ -10,7 +10,7 @@ from app.api.bids import _checklist_rollups
 from app.core.security import current_user, require_role
 from app.db import get_db
 from app.models import (
-    AuditLog, Bid, ComplianceRequest, RequestStatus, RequestStep, StepKind,
+    AuditLog, Bid, BidStatus, ComplianceRequest, RequestStatus, RequestStep, StepKind,
     StepStatus, User, WorkflowTemplate,
 )
 from app.services.access_service import active_bid_clause, bid_visibility_clause, request_visibility_clause
@@ -117,8 +117,9 @@ def dashboard(
         .where(visible_requests, active_bid_clause())
     ).unique().all()
     all_bids = db.scalars(
-        select(Bid).where(bid_visibility_clause(user)).order_by(Bid.submission_deadline)
+        select(Bid).where(bid_visibility_clause(user),Bid.is_draft.is_(False)).order_by(Bid.submission_deadline)
     ).all()
+    draft_bids = db.scalars(select(Bid).where(bid_visibility_clause(user),Bid.is_draft.is_(True))).all()
     requests_by_bid = defaultdict(list)
     for request in all_requests:
         if request.bid:
@@ -129,7 +130,7 @@ def dashboard(
     search_filter = search.casefold()
     matching_type_bids = {
         req.bid_id for req in all_requests
-        if not request_type or req.type == request_type
+        if req.status!=RequestStatus.DRAFT and (not request_type or req.type == request_type)
     }
 
     def bid_matches(bid, window_start=None, window_end=None):
@@ -200,21 +201,25 @@ def dashboard(
     # previous_approvals = len(previous_request_ids & pending_request_ids)
 
     def overdue_sets(requests, bids):
-        bid_overdue = [b for b in bids if b.submission_deadline < today and _effective_bid_status(b, requests_by_bid.get(b.id, [])) != "COMPLETED"]
-        refunds = []
+        bid_overdue=[b for b in bids if b.submission_deadline<today and (b.bid_status.value if hasattr(b.bid_status,"value") else str(b.bid_status))!=BidStatus.SUBMITTED.value]
+        overdue_requests=[]
         for req in requests:
-            if req.status == RequestStatus.DRAFT or req.type != "EMD_CHALLAN" or req.refund_received_at:
-                continue
-            expected = _date_value((req.form_data or {}).get("expected_refund_date"))
-            if expected and expected < today:
-                refunds.append((req, expected))
-        return bid_overdue, refunds
+            if req.status in (RequestStatus.DRAFT,RequestStatus.COMPLETED):continue
+            form=req.form_data or {};due_values=[]
+            for field,label in (("last_emd_submission_date","EMD submission"),("expected_refund_date","Expected refund")):
+                due=_date_value(form.get(field))
+                if due and due<today and (field!="expected_refund_date" or not req.refund_received_at):due_values.append((due,label))
+            if due_values:
+                due,label=min(due_values,key=lambda item:item[0]);overdue_requests.append((req,due,label))
+        return bid_overdue,overdue_requests
 
 
     overdue_bids, overdue_refunds = overdue_sets(selected_requests, selected_bids)
     previous_overdue_bids, previous_overdue_refunds = overdue_sets(previous_requests, previous_bids)
     overdue_value = len(overdue_bids) + len(overdue_refunds)
     previous_overdue_value = len(previous_overdue_bids) + len(previous_overdue_refunds)
+    overdue_items=[{"kind":"bid","bid_id":b.id,"client_name":b.client_name,"rfp_reference":b.rfp_reference,"date":b.submission_deadline.isoformat(),"label":"Bid submission"} for b in overdue_bids]
+    overdue_items.extend({"kind":"request","request_id":r.id,"bid_id":r.bid_id,"client_name":r.bid.client_name if r.bid else "","rfp_reference":r.bid.rfp_reference if r.bid else "","date":due.isoformat(),"label":label} for r,due,label in overdue_refunds)
 
     # The checklist helper performs one aggregate query for every visible bid.
     rollups = _checklist_rollups(db, selected_bid_ids, exclude_drafts=True)
@@ -223,6 +228,25 @@ def dashboard(
     for b in selected_bids
     )
     requests_by_type = Counter(r.type for r in selected_requests)
+    request_counts_by_bid=Counter(r.bid_id for r in selected_requests)
+    requests_by_bid_data=[{"bid_id":bid.id,"client_name":bid.client_name,"rfp_reference":bid.rfp_reference,"count":request_counts_by_bid[bid.id]} for bid in all_bids if request_counts_by_bid.get(bid.id)]
+    def draft_bid_matches(bid, window_start, window_end):
+        created=_created_date(bid.created_at)
+        if window_start and window_end and (created is None or not window_start<=created<=window_end):return False
+        if client_filter and client_filter not in (bid.client_name or "").casefold():return False
+        if request_type and bid.id not in matching_type_bids:return False
+        return not search_filter or search_filter in " ".join((bid.client_name or "",bid.rfp_reference or "",bid.project_title or "")).casefold()
+    selected_draft_bids=[b for b in draft_bids if draft_bid_matches(b,start,end)]
+    previous_draft_bids=[b for b in draft_bids if draft_bid_matches(b,previous_start,previous_end)]
+    def draft_request_matches(req, window_start, window_end):
+        if req.status!=RequestStatus.DRAFT or req.bid is None or not _tab_request_match(tab,req):return False
+        if request_type and req.type!=request_type:return False
+        if client_filter and client_filter not in (req.bid.client_name or "").casefold():return False
+        if search_filter and search_filter not in " ".join((req.bid.client_name or "",req.bid.rfp_reference or "",req.bid.project_title or "")).casefold():return False
+        created=_created_date(req.created_at)
+        return not (window_start and window_end and (created is None or not window_start<=created<=window_end))
+    selected_draft_requests=[r for r in all_requests if draft_request_matches(r,start,end)]
+    previous_draft_requests=[r for r in all_requests if draft_request_matches(r,previous_start,previous_end)]
 
     completion_ranges = [("0-25%", 0, 25), ("26-50%", 26, 50), ("51-75%", 51, 75), ("76-100%", 76, 100)]
     completion_buckets = []
@@ -272,7 +296,7 @@ def dashboard(
         rollup = rollups.get(bid.id, {})
         missing = rollup.get("missing_count", 0)
         days = (bid.submission_deadline - today).days
-        if days < 0 and _effective_bid_status(bid, requests_by_bid.get(bid.id, [])) != "COMPLETED":
+        if days < 0 and (bid.bid_status.value if hasattr(bid.bid_status,"value") else str(bid.bid_status)) != BidStatus.SUBMITTED.value:
             issue, priority = f"Submission overdue by {abs(days)} days", 0
         elif days <= 7:
             issue, priority = f"Submission in {days} days", 1
@@ -281,8 +305,8 @@ def dashboard(
         else:
             continue
         needs_attention.append({"bid_id": bid.id, "client_name": bid.client_name, "rfp_reference": bid.rfp_reference, "issue": issue, "priority": priority, "date": bid.submission_deadline.isoformat()})
-    for req, due in overdue_refunds:
-        needs_attention.append({"bid_id": req.bid_id, "request_id": req.id, "client_name": req.bid.client_name if req.bid else "", "rfp_reference": req.bid.rfp_reference if req.bid else "", "issue": f"EMD refund overdue by {(today-due).days} days", "priority": 0, "date": due.isoformat()})
+    for req, due, label in overdue_refunds:
+        needs_attention.append({"bid_id": req.bid_id, "request_id": req.id, "client_name": req.bid.client_name if req.bid else "", "rfp_reference": req.bid.rfp_reference if req.bid else "", "issue": f"{label} overdue by {(today-due).days} days", "priority": 0, "date": due.isoformat()})
     needs_attention.sort(key=lambda item: (item["priority"], item["date"]))
     needs_attention = needs_attention[:8]
 
@@ -303,6 +327,7 @@ def dashboard(
         "bids": _kpi(len(selected_bids), len(previous_bids), bids_spark),
         "requests": _kpi(len(selected_requests), len(previous_requests), requests_spark),
         "overdue": _kpi(overdue_value, previous_overdue_value, overdue_spark),
+        "drafts": _kpi(len(selected_draft_bids)+len(selected_draft_requests),len(previous_draft_bids)+len(previous_draft_requests),[len(selected_draft_bids)+len(selected_draft_requests)]*12),
     }
 
     # Keep the original endpoint fields for existing dashboard consumers.
@@ -324,14 +349,15 @@ def dashboard(
     for bid in selected_bids:
         done = {req.type for req in requests_by_bid.get(bid.id, []) if req.status == RequestStatus.COMPLETED}
         legacy_checklist.append({"id": bid.id, "client_name": bid.client_name, "department": bid.department, "rfp_reference": bid.rfp_reference, "submission_deadline": bid.submission_deadline.isoformat(), "required_items": len(required_types), "completed_items": len(done & required_types), "progress": round(100 * len(done & required_types) / len(required_types)) if required_types else 0})
-    refund_items = [{"request_id": req.id, "bid_id": req.bid_id, "client_name": req.bid.client_name if req.bid else "", "date": due.isoformat(), "amount": (req.form_data or {}).get("amount"), "days_overdue": (today-due).days} for req, due in overdue_refunds]
+    refund_items = [{"request_id": req.id, "bid_id": req.bid_id, "client_name": req.bid.client_name if req.bid else "", "date": due.isoformat(), "amount": (req.form_data or {}).get("amount"), "days_overdue": (today-due).days,"label":label} for req, due, label in overdue_refunds]
     status_names = {"IN_PROGRESS": "Ongoing", "COMPLETED": "Completed"}
     bids_by_status = [{"status": key, "label": status_names.get(key, key.replace("_", " ").title()), "count": value} for key, value in sorted(counts_by_status.items())]
     requests_by_type_data = [{"request_type": key, "label": TYPE_LABELS.get(key, key.replace("_", " ").title()), "count": value} for key, value in sorted(requests_by_type.items())]
+    requests_by_bid_data=sorted(requests_by_bid_data,key=lambda row:(-row["count"],row["client_name"].casefold()))
     client_options = sorted({bid.client_name for bid in all_bids if bid.client_name})
 
     return {
-        "counts": {"total_bids": len(selected_bids), "total_requests": len(selected_requests), "requests_by_status": statuses, "overdue_refunds": len(overdue_refunds), "deadlines_next_7_days": sum(1 for row in upcoming_deadlines if 0 <= row["days_until"] <= 7)},
+        "counts": {"total_bids": len(selected_bids), "total_requests": len(selected_requests), "draft_bids":len(selected_draft_bids), "draft_requests":len(selected_draft_requests), "requests_by_status": statuses, "overdue_refunds": len(overdue_refunds), "deadlines_next_7_days": sum(1 for row in upcoming_deadlines if 0 <= row["days_until"] <= 7)},
         "bids": len(selected_bids), "requests": len(selected_requests),
         "upcoming_deadlines": len(upcoming_deadlines), "recent_bids": [{**row, "request_count": sum(req.bid_id == row["id"] for req in selected_requests)} for row in legacy_checklist[:6]],
         "checklist": legacy_checklist,
@@ -344,6 +370,9 @@ def dashboard(
         "kpis": kpis,
         "bids_by_status": bids_by_status,
         "requests_by_type": requests_by_type_data,
+        "requests_by_bid": requests_by_bid_data,
+        "draft_counts":{"bids":len(selected_draft_bids),"requests":len(selected_draft_requests)},
+        "overdue_items":overdue_items,
         "completion_buckets": completion_buckets,
         "submissions_by_month": submissions_by_month,
         "upcoming_deadlines": upcoming_deadlines,

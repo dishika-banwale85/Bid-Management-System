@@ -118,10 +118,10 @@ def create_request(data:RequestCreate,db:Session=Depends(get_db),user:User=Depen
         raise HTTPException(422,detail={"error":"invalid_request_type","message":"Unknown request type"})
     bid=get_active_bid(db,data.bid_id)
     if not bid: raise HTTPException(404,detail={"error":"not_found","message":"Bid not found"})
-    if data.type=="OMS_PACE_REDFLAG" and db.scalar(select(ComplianceRequest.id).where(ComplianceRequest.bid_id==bid.id,ComplianceRequest.type==data.type)):
-        raise HTTPException(409,detail={"error":"conflict","message":"This bid already has an OMS / PACE / Red flag record"})
-    req=ComplianceRequest(bid_id=data.bid_id,type=data.type,status=RequestStatus.DRAFT,form_data=_mail_tracking_dates(_sanitize_draft_form(data.form_data)),created_by=user.id);db.add(req);db.flush()
-    db.add(AuditLog(user_id=user.id,action="DRAFT_SAVED",request_id=req.id,entity_id=req.id,old_status=None,new_status="DRAFT",detail={"type":data.type}));db.commit();db.refresh(req);return _detail(req,user)
+    initial_status=RequestStatus.SUBMITTED if data.mode=="SAVE" else RequestStatus.DRAFT
+    req=ComplianceRequest(bid_id=data.bid_id,type=data.type,status=initial_status,form_data=_mail_tracking_dates(_sanitize_draft_form(data.form_data)),created_by=user.id);db.add(req);db.flush()
+    action="REQUEST_SAVED" if data.mode=="SAVE" else "DRAFT_SAVED"
+    db.add(AuditLog(user_id=user.id,action=action,request_id=req.id,entity_id=req.id,old_status=None,new_status=initial_status.value,detail={"type":data.type,"mode":data.mode}));db.commit();db.refresh(req);return _detail(req,user)
 
 @router.get("/history")
 def request_history(page:int=1,page_size:int=50,date_from:date|None=None,date_to:date|None=None,client:str|None=None,request_type:str|None=None,tab:str|None=None,search:str|None=None,db:Session=Depends(get_db),user:User=Depends(current_user)):
@@ -165,8 +165,13 @@ def update_request(request_id:int,data:RequestUpdate,db:Session=Depends(get_db),
     old_status=req.status.value
     old_data=dict(req.form_data or {})
     req.form_data=_mail_tracking_dates(_sanitize_draft_form(data.form_data),old_data)
+    if data.mode=="DRAFT":
+        req.status=RequestStatus.DRAFT
+    elif req.status==RequestStatus.DRAFT:
+        req.status=RequestStatus.SUBMITTED
     req.updated_by_name=current_entered_by.get()
-    db.add(AuditLog(user_id=user.id,action="REQUEST_SAVED",request_id=req.id,entity_type="ComplianceRequest",entity_id=req.id,old_status=old_status,new_status=req.status.value,detail={}));db.commit();db.refresh(req);return _detail(req,user)
+    action="DRAFT_SAVED" if data.mode=="DRAFT" else "REQUEST_SAVED"
+    db.add(AuditLog(user_id=user.id,action=action,request_id=req.id,entity_type="ComplianceRequest",entity_id=req.id,old_status=old_status,new_status=req.status.value,detail={"mode":data.mode}));db.commit();db.refresh(req);return _detail(req,user)
 
 @router.get("/{request_id}")
 def get_request(request_id:int,db:Session=Depends(get_db),user:User=Depends(current_user)):

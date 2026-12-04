@@ -108,6 +108,7 @@ def bid_json(b,user=None,checklist=None,stats=None):
         "client_address":b.client_address,
         "status":b.status,
         "bid_status":b.bid_status.value if hasattr(b.bid_status,"value") else b.bid_status,
+        "is_draft":bool(b.is_draft),
         "rfp":{"id":b.rfp_document.id,"filename":b.rfp_document.original_name,"size":b.rfp_document.size,"uploaded_at":b.rfp_document.uploaded_at.isoformat()} if b.rfp_document else None,
         "can_manage_bid":bool(user),
         "created_by_name":b.created_by_name or (b.creator.full_name if b.creator else None),
@@ -155,6 +156,7 @@ def list_bid_trash(page:int=1,page_size:int=20,db:Session=Depends(get_db),user:U
 def list_bids(search:str|None=None,q:str|None=None,date_from:date|None=None,date_to:date|None=None,client:str|None=None,request_type:str|None=None,tab:str|None=None,status:str|None=None,bid_status:BidStatus|None=None,checklist_bucket:str|None=None,submission_month:str|None=None,overdue:bool|None=None,db:Session=Depends(get_db),user:User=Depends(current_user),entered_by:str=Depends(require_entered_by)):
     search=(search or q or "").strip()
     statement=select(Bid).options(selectinload(Bid.requests),selectinload(Bid.rfp_document),selectinload(Bid.creator)).where(bid_visibility_clause(user))
+    statement=statement.where(Bid.is_draft.is_(True) if tab and tab.lower()=="drafts" else Bid.is_draft.is_(False))
     if bid_status:statement=statement.where(Bid.bid_status==bid_status)
     if search:
         pattern=f"%{search}%"
@@ -231,6 +233,8 @@ async def _parse_create_bid(request:Request):
 async def create_bid(request:Request,db:Session=Depends(get_db),user:User=Depends(current_user)):
     data,uploaded,raw,file_info=await _parse_create_bid(request)
     values=data.model_dump()
+    mode=values.pop("mode","SAVE")
+    values["is_draft"]=mode=="DRAFT"
     if _check_duplicate(db,values["rfp_reference"]):
         raise HTTPException(409,detail={"error":"conflict","message":"An active bid already uses this RFP number"})
     values["department"]=values["department"] or ""
@@ -238,7 +242,7 @@ async def create_bid(request:Request,db:Session=Depends(get_db),user:User=Depend
     db.add(bid)
     db.flush()
     stored=None
-    db.add(AuditLog(user_id=user.id,action="BID_CREATED",entity_type="Bid",entity_id=bid.id,detail={"client_name":bid.client_name,"rfp_reference":bid.rfp_reference,"project_title":bid.project_title,"bid_status":bid.bid_status.value}))
+    db.add(AuditLog(user_id=user.id,action="BID_DRAFT_SAVED" if bid.is_draft else "BID_CREATED",entity_type="Bid",entity_id=bid.id,detail={"client_name":bid.client_name,"rfp_reference":bid.rfp_reference,"project_title":bid.project_title,"bid_status":bid.bid_status.value}))
     if uploaded and raw is not None and file_info:
         extension,actual_type=file_info
         UPLOAD_DIR.mkdir(parents=True,exist_ok=True)

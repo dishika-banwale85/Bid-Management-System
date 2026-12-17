@@ -95,7 +95,7 @@ class BidDocument(Base):
     bid: Mapped[Bid]=relationship(back_populates="rfp_document")
     uploader: Mapped[User]=relationship(foreign_keys=[uploaded_by])
 
-class RequestStatus(str,enum.Enum): DRAFT="DRAFT"; SUBMITTED="SUBMITTED"; IN_APPROVAL="IN_APPROVAL"; REJECTED="REJECTED"; COMPLETED="COMPLETED"
+class RequestStatus(str,enum.Enum): DRAFT="DRAFT"; SAVED="SAVED"; SUBMITTED="SUBMITTED"; IN_APPROVAL="IN_APPROVAL"; APPROVED="APPROVED"; REJECTED="REJECTED"; COMPLETED="COMPLETED"
 class StepStatus(str,enum.Enum): PENDING="PENDING"; ACTIVE="ACTIVE"; APPROVED="APPROVED"; REJECTED="REJECTED"; DONE="DONE"; SKIPPED="SKIPPED"
 class StepKind(str,enum.Enum): APPROVAL="APPROVAL"; ACTION="ACTION"
 
@@ -104,7 +104,7 @@ class ComplianceRequest(Base):
     id: Mapped[int]=mapped_column(primary_key=True)
     bid_id: Mapped[int]=mapped_column(ForeignKey("bids.id",ondelete="CASCADE"),index=True)
     type: Mapped[str]=mapped_column(String(40),index=True)
-    status: Mapped[RequestStatus]=mapped_column(Enum(RequestStatus,native_enum=False,length=20),default=RequestStatus.DRAFT,index=True)
+    status: Mapped[RequestStatus]=mapped_column(Enum(RequestStatus,native_enum=False,length=20),default=RequestStatus.SAVED,index=True)
     legacy_status: Mapped[str|None]=mapped_column(String(20),nullable=True)
     form_data: Mapped[dict]=mapped_column(EncryptedJSON(),default=dict)
     created_by: Mapped[int]=mapped_column(ForeignKey("users.id"),index=True)

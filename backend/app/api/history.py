@@ -44,7 +44,7 @@ DROPDOWN_FIELDS = {
 REQUEST_TYPES = {
     "TENDER_FEE": "Tender Fee", "EMD_CHALLAN": "EMD by Challan", "EMD_BG": "EMD by Bank Guarantee",
     "FINANCIAL_DOCUMENTS": "Financial Documents", "POWER_OF_ATTORNEY": "Power of Attorney",
-    "DECLARATION": "Declaration / Undertaking", "HR_DOCUMENTS": "HR Documents",
+    "DECLARATION": "Declaration / Undertaking", "HR_DOCUMENTS": "CVs",
     "OMS_PACE_REDFLAG": "OMS / PACE / Red flag",
 }
 

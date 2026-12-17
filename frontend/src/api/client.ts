@@ -5,6 +5,7 @@ api.interceptors.response.use(r=>r,e=>{if(e.response?.status===401&&!String(e.co
 export type Role='BID_TEAM'|'APPROVER'|'PACE_COORDINATOR'|'ADMIN';
 export type User={id:number;name:string;email:string;role:Role};
 export type BidStatus='SUBMITTED'|'NOT_SUBMITTED'|'WIN'|'WITHDRAW'|'LOSE';
+export type RequestStatusValue='SAVED'|'SUBMITTED'|'PENDING'|'APPROVED'|'REJECTED'|'DRAFT'|'IN_APPROVAL'|'COMPLETED';
 export type BidRfp={id:number;filename:string;size:number;uploaded_at:string};
 export type Bid={id:number;is_draft:boolean;client_name:string;department:string|null;rfp_reference:string;rfp_number:string;project_title:string|null;rfp_published_date:string|null;client_address:string|null;prebid_query_deadline:string|null;prebid_meeting_date:string|null;prebid_query_na:boolean;prebid_meeting_na:boolean;tender_opening_date:string|null;submission_deadline:string|null;status:string;bid_status:BidStatus;rfp:BidRfp|null;created_by_name?:string|null;updated_by_name?:string|null;updated_at?:string|null;can_manage_bid:boolean;request_count:number;completed_count:number;progress:number;checklist_percent:number;missing_count:number;can_delete:boolean;can_delete_control:boolean;delete_blocked_reason:string|null;draft_request_count:number;submitted_request_count:number;file_count:number};
 export type TrashBid={id:number;client_name:string;project_title:string|null;rfp_reference:string;submission_deadline:string|null;delete_reason:string|null;deleted_at:string;deleted_by_name:string;created_by_name?:string|null;updated_by_name?:string|null;updated_at?:string|null;draft_request_count:number;submitted_request_count:number;file_count:number};
@@ -40,8 +41,9 @@ export const permanentlyDeleteBid=(id:number)=>api.delete(`/bids/${id}/permanent
 export const emptyTrash=()=>api.post<{deleted_count:number}>('/admin/trash/empty').then(r=>r.data);
 export const deleteDraftRequest=(id:number)=>api.delete(`/requests/${id}`);
 export const fetchNotifications=()=>api.get('/notifications').then(r=>r.data);
-export const createRequest=(data:{bid_id:number;type:string;form_data:Record<string,unknown>;mode?:'SAVE'|'DRAFT'})=>api.post('/requests',data).then(r=>r.data as ComplianceRequest);
+export const createRequest=(data:{bid_id:number;type:string;form_data:Record<string,unknown>;mode?:'SAVE'|'DRAFT';status?:RequestStatusValue})=>api.post('/requests',data).then(r=>r.data as ComplianceRequest);
 export const updateRequest=(id:number,form_data:Record<string,unknown>,updated_at?:string|null,force=false,mode:'SAVE'|'DRAFT'='DRAFT')=>api.put('/requests/'+id,{form_data,updated_at,force,mode}).then(r=>r.data as ComplianceRequest);
+export const updateRequestStatus=(id:number,status:RequestStatusValue,updated_at?:string|null,force=false)=>api.patch('/requests/'+id+'/status',{status,updated_at,force}).then(r=>r.data as ComplianceRequest);
 export async function uploadDocument(id:number,category:string,file:File,onProgress?:(percent:number)=>void){const data=new FormData();data.append('document_type',category);data.append('category',category);data.append('file',file);return (await api.post<{id:number;category:string;filename:string;version:number}>(`/requests/${id}/documents`,data,{onUploadProgress:event=>{if(event.total)onProgress?.(Math.round(event.loaded*100/event.total))}})).data;}
 export async function parseChecklist(file:File,requestType:string){const data=new FormData();data.append('file',file);data.append('request_type',requestType);return (await api.post<{status:'OK'|'PARTIAL'|'NONE';fields:Record<string,any>;missing:string[]}>('/requests/parse-checklist',data)).data;}
 export const submitRequest=(id:number)=>api.post(`/requests/${id}/submit`).then(r=>r.data);

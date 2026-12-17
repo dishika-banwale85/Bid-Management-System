@@ -1,19 +1,21 @@
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.bids import _checklist_rollups
 from app.core.security import current_user, require_role
 from app.db import get_db
 from app.models import (
-    AuditLog, Bid, BidStatus, ComplianceRequest, RequestStatus, RequestStep, StepKind,
+    AuditLog, Bid, BidStatus, ComplianceRequest, Document, RequestStatus, RequestStep, StepKind,
     StepStatus, User, WorkflowTemplate,
 )
-from app.services.access_service import active_bid_clause, bid_visibility_clause, request_visibility_clause
+from app.services.access_service import active_bid_clause, active_request_bid_clause, bid_visibility_clause, request_visibility_clause
+from app.services.workflow_service import DOCUMENT_LABELS, REQUIRED_DOCUMENT_ORDER
 
 router = APIRouter(tags=["dashboard"])
 TERMINAL_BID_STATUSES = {"COMPLETED", "CLOSED"}
@@ -22,7 +24,7 @@ TYPE_LABELS = {
     "TENDER_FEE": "Tender Fee", "EMD_CHALLAN": "EMD by Challan",
     "EMD_BG": "EMD by Bank Guarantee", "FINANCIAL_DOCUMENTS": "Financial Documents",
     "POWER_OF_ATTORNEY": "Power of Attorney", "DECLARATION": "Declaration / Undertaking",
-    "HR_DOCUMENTS": "HR Documents",
+    "HR_DOCUMENTS": "CVs",
     "OMS_PACE_REDFLAG": "OMS / PACE / Red flag",
 }
 
@@ -380,6 +382,347 @@ def dashboard(
     }
 
 
+def _dashboard_status(value):
+    return value.value if hasattr(value, "value") else str(value or "")
+
+
+def _dashboard_iso(value):
+    return value.isoformat() if value is not None else None
+
+
+def _dashboard_request_data(req, include_form=False):
+    form = req.form_data or {}
+    documents = sorted(req.documents, key=lambda doc: (doc.category, doc.version))
+    attached_categories = {doc.category for doc in documents}
+    required = list(dict.fromkeys(REQUIRED_DOCUMENT_ORDER.get(req.type, [])))
+    missing = [key for key in required if key not in attached_categories]
+    data = {
+        "id": req.id,
+        "bid_id": req.bid_id,
+        "type": req.type,
+        "status": _dashboard_status(req.status),
+        "mail_sent": form.get("mail_sent"),
+        "mail_sent_to": form.get("mail_sent_to"),
+        "mail_sent_on": form.get("mail_sent_on"),
+        "mail_received": form.get("mail_received"),
+        "mail_received_from": form.get("mail_received_from"),
+        "mail_received_on": form.get("mail_received_on"),
+        "documents_attached": len(documents),
+        "documents_missing": len(missing),
+        "updated_by_name": req.updated_by_name or req.created_by_name,
+        "updated_at": _dashboard_iso(req.updated_at or req.created_at),
+    }
+    if include_form:
+        data.update({
+            "created_by": req.created_by,
+            "created_by_name": req.created_by_name,
+            "created_at": _dashboard_iso(req.created_at),
+            "form_data": dict(form),
+            "documents": [{
+                "id": doc.id,
+                "category": doc.category,
+                "document_type": doc.document_type,
+                "filename": doc.filename,
+                "version": doc.version,
+                "uploaded_by": doc.uploaded_by,
+                "created_at": _dashboard_iso(doc.created_at),
+            } for doc in documents],
+            "missing_documents": [{
+                "key": key,
+                "label": DOCUMENT_LABELS.get(key, key.replace("_", " ").title()),
+            } for key in missing],
+        })
+    return data
+
+
+@router.get("/dashboard/bids/{bid_id}")
+def dashboard_bid_detail(
+    bid_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    bid = db.scalar(
+        select(Bid)
+        .options(selectinload(Bid.requests).selectinload(ComplianceRequest.documents))
+        .where(Bid.id == bid_id, bid_visibility_clause(user))
+    )
+    if bid is None:
+        raise HTTPException(status_code=404, detail="Bid not found")
+    requests = sorted(bid.requests, key=lambda req: (req.created_at, req.id))
+    items = []
+    for req in requests:
+        row = _dashboard_request_data(req)
+        row["bid_name"] = bid.client_name
+        items.append(row)
+    by_status = Counter(row["status"] for row in items)
+    by_type = Counter(row["type"] for row in items)
+    return {
+        "id": bid.id,
+        "project_title": bid.project_title,
+        "rfp_number": bid.rfp_reference,
+        "client": bid.client_name,
+        "status": bid.status,
+        "bid_status": _dashboard_status(bid.bid_status),
+        "rfp_published_date": _dashboard_iso(bid.rfp_published_date),
+        "prebid_query_deadline": _dashboard_iso(bid.prebid_query_deadline),
+        "prebid_meeting_date": _dashboard_iso(bid.prebid_meeting_date),
+        "submission_deadline": _dashboard_iso(bid.submission_deadline),
+        "tender_opening_date": _dashboard_iso(bid.tender_opening_date),
+        "compliance_requests": items,
+        "counts_by_status": dict(by_status),
+        "counts_by_type": dict(by_type),
+    }
+
+
+@router.get("/dashboard/requests/{request_id}")
+def dashboard_request_detail(
+    request_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    req = db.scalar(
+        select(ComplianceRequest)
+        .options(
+            selectinload(ComplianceRequest.bid),
+            selectinload(ComplianceRequest.documents),
+        )
+        .where(
+            ComplianceRequest.id == request_id,
+            request_visibility_clause(user),
+            active_request_bid_clause(),
+        )
+    )
+    if req is None:
+        raise HTTPException(status_code=404, detail="Request not found")
+    data = _dashboard_request_data(req, include_form=True)
+    data.update({"request_id": req.id, "bid_name": req.bid.client_name if req.bid else ""})
+    form = req.form_data or {}
+    if req.type == "HR_DOCUMENTS":
+        data["cvs"] = form.get("cvs") if isinstance(form.get("cvs"), list) else []
+    if req.type == "OMS_PACE_REDFLAG":
+        for key in (
+            "oms_created", "oms_id", "pace_created", "pace_id", "approval_status",
+            "red_flag_status", "prebid_mail_reshared", "prebid_mail_to", "red_flag_mail_to",
+        ):
+            data[key] = form.get(key)
+    return data
+
+
+@router.get("/dashboard/cvs")
+def dashboard_cvs(
+    added_by: str | None = None,
+    designation: str | None = None,
+    bid_id: int | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    rows = db.execute(
+        select(ComplianceRequest, Bid.client_name)
+        .join(Bid, Bid.id == ComplianceRequest.bid_id)
+        .where(
+            ComplianceRequest.type == "HR_DOCUMENTS",
+            ComplianceRequest.status != RequestStatus.DRAFT,
+            request_visibility_clause(user),
+            active_request_bid_clause(),
+            *([ComplianceRequest.bid_id == bid_id] if bid_id is not None else []),
+        )
+        .order_by(ComplianceRequest.id)
+    ).all()
+    items = []
+    candidate_rows = []
+    for req, bid_name in rows:
+        form = req.form_data or {}
+        cvs = form.get("cvs") or []
+        if not isinstance(cvs, list):
+            continue
+        for cv in cvs:
+            if not isinstance(cv, dict):
+                continue
+            selected = cv.get("other") or cv.get("designation") or ""
+            cv_designation = (cv.get("other_custom") or "Other") if selected == "Other" else selected
+            created = _date_value(cv.get("date_created"))
+            if added_by and added_by.casefold() not in str(cv.get("added_by") or "").casefold():
+                continue
+            if designation and designation.casefold() != str(cv_designation).casefold():
+                continue
+            if date_from and (created is None or created < date_from):
+                continue
+            if date_to and (created is None or created > date_to):
+                continue
+            candidate_rows.append((req, cv, bid_name, cv_designation))
+    cv_file_ids = {
+        cv.get("cv_file_id")
+        for _, cv, _, _ in candidate_rows
+        if isinstance(cv.get("cv_file_id"), int)
+    }
+    documents = {
+        doc.id: doc
+        for doc in db.scalars(
+            select(Document).where(
+                Document.id.in_(cv_file_ids),
+                Document.request_id.in_({req.id for req, _, _, _ in candidate_rows}),
+                Document.category == "hr_certificate",
+            )
+        ).all()
+    }
+    for req, cv, bid_name, cv_designation in candidate_rows:
+        doc = documents.get(cv.get("cv_file_id"))
+        items.append({
+                "request_id": req.id,
+                "bid_id": req.bid_id,
+                "bid_name": bid_name,
+                "designation": cv_designation,
+                "name": cv.get("name"),
+                "date_created": cv.get("date_created"),
+                "description": cv.get("description"),
+                "added_by": cv.get("added_by"),
+                "added_at": cv.get("added_at"),
+                "cv_file_name": doc.filename if doc else None,
+                "cv_download_url": f"/requests/{req.id}/documents/{doc.id}/download" if doc else None,
+            })
+    return items
+
+
+@router.get("/dashboard/oms")
+def dashboard_oms(
+    oms_created: str | None = None,
+    pace_created: str | None = None,
+    approval_status: str | None = None,
+    red_flag_status: str | None = None,
+    bid_id: int | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    rows = db.execute(
+        select(ComplianceRequest, Bid.client_name)
+        .join(Bid, Bid.id == ComplianceRequest.bid_id)
+        .where(
+            ComplianceRequest.type == "OMS_PACE_REDFLAG",
+            ComplianceRequest.status != RequestStatus.DRAFT,
+            request_visibility_clause(user),
+            active_request_bid_clause(),
+            *([ComplianceRequest.bid_id == bid_id] if bid_id is not None else []),
+        )
+        .order_by(ComplianceRequest.id)
+    ).all()
+    keys = (
+        "oms_created", "oms_id", "pace_created", "pace_id", "approval_status",
+        "red_flag_status",
+    )
+    items = []
+    filters = {
+        "oms_created": oms_created, "pace_created": pace_created,
+        "approval_status": approval_status, "red_flag_status": red_flag_status,
+    }
+    for req, bid_name in rows:
+        form = req.form_data or {}
+        if any(value is not None and str(form.get(key) or "").casefold() != value.casefold() for key, value in filters.items()):
+            continue
+        items.append({
+            "request_id": req.id,
+            "bid_id": req.bid_id,
+            "bid_name": bid_name,
+            "status": _dashboard_status(req.status),
+            **{key: form.get(key) for key in keys},
+            "red_flag_mail_to": form.get("red_flag_mail_to"),
+            "prebid_mail_reshared": form.get("prebid_mail_reshared"),
+            "prebid_mail_to": form.get("prebid_mail_to"),
+            "updated_by_name": req.updated_by_name or req.created_by_name,
+            "updated_at": req.updated_at.isoformat() if req.updated_at else None,
+        })
+    return items
+
+
+def _tracking_mail_yes(value):
+    return value is True or str(value or "").strip().casefold() == "yes"
+
+
+def _tracking_raw_date(value):
+    return value.isoformat() if isinstance(value, (date, datetime)) else value
+
+
+@router.get("/dashboard/mail-tracking")
+def dashboard_mail_tracking(
+    date_from: date | None = None,
+    date_to: date | None = None,
+    sent_to: str | None = None,
+    received_from: str | None = None,
+    bid_id: int | None = None,
+    request_type: str | None = None,
+    mail: Literal["sent", "not_sent", "any"] = "any",
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    rows = db.execute(
+        select(ComplianceRequest, Bid.client_name)
+        .join(Bid, Bid.id == ComplianceRequest.bid_id)
+        .where(
+            ComplianceRequest.status != RequestStatus.DRAFT,
+            request_visibility_clause(user),
+            active_request_bid_clause(),
+        )
+    ).all()
+    sent_filter = (sent_to or "").strip().casefold()
+    received_filter = (received_from or "").strip().casefold()
+    items = []
+    sort_dates = {}
+    sent_names = {}
+    for req, bid_name in rows:
+        if bid_id is not None and req.bid_id != bid_id:
+            continue
+        if request_type and req.type != request_type:
+            continue
+        form = req.form_data or {}
+        sent_on = form.get("mail_sent_on")
+        sent_date = _date_value(sent_on)
+        if date_from and (sent_date is None or sent_date < date_from):
+            continue
+        if date_to and (sent_date is None or sent_date > date_to):
+            continue
+        recipient = form.get("mail_sent_to")
+        sender = form.get("mail_received_from")
+        if sent_filter and sent_filter not in str(recipient or "").casefold():
+            continue
+        if received_filter and received_filter not in str(sender or "").casefold():
+            continue
+        sent = _tracking_mail_yes(form.get("mail_sent"))
+        if mail == "sent" and not sent:
+            continue
+        if mail == "not_sent" and sent:
+            continue
+        items.append({
+            "bid_id": req.bid_id,
+            "bid_name": bid_name,
+            "request_id": req.id,
+            "request_type": req.type,
+            "status": _dashboard_status(req.status),
+            "mail_sent": form.get("mail_sent"),
+            "mail_sent_on": _tracking_raw_date(sent_on),
+            "mail_sent_to": recipient,
+            "mail_received": form.get("mail_received"),
+            "mail_received_on": _tracking_raw_date(form.get("mail_received_on")),
+            "mail_received_from": sender,
+        })
+        sort_dates[req.id] = sent_date or date.min
+        name = str(recipient or "").strip()
+        if name:
+            key = name.casefold()
+            if key not in sent_names:
+                sent_names[key] = {"name": name, "count": 0}
+            sent_names[key]["count"] += 1
+    items.sort(key=lambda item: (sort_dates[item["request_id"]], item["request_id"]), reverse=True)
+    sent_to_counts = sorted(sent_names.values(), key=lambda item: (-item["count"], item["name"].casefold()))
+    return {
+        "items": items,
+        "summary": {
+            "total": len(items),
+            "sent_count": sum(1 for item in items if _tracking_mail_yes(item["mail_sent"])),
+            "received_count": sum(1 for item in items if _tracking_mail_yes(item["mail_received"])),
+            "sent_to": sent_to_counts,
+        },
+    }
 @router.get("/audit")
 def audit(db: Session = Depends(get_db), user: User = Depends(require_role("ADMIN")), page: int = 1, page_size: int = 50):
     page = max(1, page)

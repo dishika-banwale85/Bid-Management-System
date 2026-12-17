@@ -12,7 +12,7 @@ templates={"TENDER_FEE":("Tender Fee",[("Approval","APPROVAL","APPROVER",[])]),"
 "FINANCIAL_DOCUMENTS":("Financial Documents",[("Raise Help Desk request","ACTION","BID_TEAM",["sr_number"]),("Prepare financial documents","ACTION","APPROVER",["attachment:financial_documents"])]),
 "POWER_OF_ATTORNEY":("Power of Attorney",[("Primary approval","APPROVAL","APPROVER",[]),("Risk approval","APPROVAL","APPROVER",[])]),
 "DECLARATION":("Declaration / Undertaking",[("Upload signed declaration","ACTION","BID_TEAM",["attachment:signed_declaration"])]),
-"HR_DOCUMENTS":("HR Documents",[("Prepare HR certificate","ACTION","APPROVER",["attachment:hr_certificate"])])}
+"HR_DOCUMENTS":("CVs",[("Prepare HR certificate","ACTION","APPROVER",["attachment:hr_certificate"])])}
 form_models={"TENDER_FEE":TenderFeeData,"EMD_CHALLAN":EmdChallanData,"EMD_BG":EmdBgData,"FINANCIAL_DOCUMENTS":FinancialDocumentsData,"POWER_OF_ATTORNEY":PowerOfAttorneyData,"DECLARATION":DeclarationData,"HR_DOCUMENTS":HRDocumentsData}
 required_docs={"TENDER_FEE":["generated_challan","checklist"],"EMD_CHALLAN":["generated_challan","checklist"],"EMD_BG":["bg_format","checklist"],"FINANCIAL_DOCUMENTS":["rfp","ca_certificate"],"POWER_OF_ATTORNEY":["poa_format","executed_poa"],"DECLARATION":["required_document_format"],"HR_DOCUMENTS":["rfp"]}
 field_options={"documents_required":["Balance Sheet","Turnover Certificate","CA Certificate","Net Worth Certificate","Income Tax Return (IT)","Other"],"declaration_type":["Declaration","Undertaking","Self Declaration","Litigation","Blacklisting"],"certificate_type":["Manpower Certificate","On-Roll Certificate"]}

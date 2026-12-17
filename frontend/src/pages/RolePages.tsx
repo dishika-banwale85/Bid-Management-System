@@ -8,7 +8,7 @@ import StatusBadge from '../components/StatusBadge';
 import ConfirmActionModal from '../components/ConfirmActionModal';
 
 const roles:[string,string][]=[['BID_TEAM','Member'],['ADMIN','Admin']];
-const requestTypes:Record<string,string>={TENDER_FEE:'Tender Fee',EMD_CHALLAN:'EMD by Challan',EMD_BG:'EMD by Bank Guarantee',FINANCIAL_DOCUMENTS:'Financial Documents',POWER_OF_ATTORNEY:'Power of Attorney',DECLARATION:'Declaration / Undertaking',HR_DOCUMENTS:'HR Documents'};
+const requestTypes:Record<string,string>={TENDER_FEE:'Tender Fee',EMD_CHALLAN:'EMD by Challan',EMD_BG:'EMD by Bank Guarantee',FINANCIAL_DOCUMENTS:'Financial Documents',POWER_OF_ATTORNEY:'Power of Attorney',DECLARATION:'Declaration / Undertaking',HR_DOCUMENTS:'CVs'};
 const fail=(err:unknown)=>err instanceof Error?err.message:'Request failed';
 function PageTitle({title,subtitle}:{title:string;subtitle:string}){return <div className="mb-5"><h1 className="text-2xl font-bold">{title}</h1><p className="text-sm text-slate-500 mt-1">{subtitle}</p></div>}
 

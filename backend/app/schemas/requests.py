@@ -101,8 +101,10 @@ class OmsPaceRedflagData(MailTrackingData):
         if self.prebid_mail_reshared=="No" and self.prebid_mail_to:raise ValueError("Mail sent to must be empty when Pre-bid mail is No")
         return self
 
-class RequestCreate(BaseModel): bid_id:int; type:Literal["TENDER_FEE","EMD_CHALLAN","EMD_BG","FINANCIAL_DOCUMENTS","POWER_OF_ATTORNEY","DECLARATION","HR_DOCUMENTS","OMS_PACE_REDFLAG"]; form_data:dict=Field(default_factory=dict); mode:Literal["SAVE","DRAFT"]="DRAFT"
-class RequestUpdate(BaseModel): form_data:dict; mode:Literal["SAVE","DRAFT"]="DRAFT"; updated_at:datetime|None=None; force:bool=False
+RequestStatusChoice=Literal["SAVED","SUBMITTED","PENDING","APPROVED","REJECTED","DRAFT","IN_APPROVAL","COMPLETED"]
+class RequestCreate(BaseModel): bid_id:int; type:Literal["TENDER_FEE","EMD_CHALLAN","EMD_BG","FINANCIAL_DOCUMENTS","POWER_OF_ATTORNEY","DECLARATION","HR_DOCUMENTS","OMS_PACE_REDFLAG"]; form_data:dict=Field(default_factory=dict); mode:Literal["SAVE","DRAFT"]="SAVE"; status:RequestStatusChoice|None=None
+class RequestUpdate(BaseModel): form_data:dict; mode:Literal["SAVE","DRAFT"]="SAVE"; updated_at:datetime|None=None; force:bool=False
+class RequestStatusUpdate(BaseModel): status:RequestStatusChoice; updated_at:datetime|None=None; force:bool=False
 class LoginIn(BaseModel):
     email:EmailStr
     password:str

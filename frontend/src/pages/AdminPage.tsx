@@ -4,7 +4,7 @@ import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {Plus,Save,Trash2,ArrowUp,ArrowDown,Workflow,FileSliders} from 'lucide-react';
 import {api} from '../api/client';
 
-const requestTypes:Record<string,string>={TENDER_FEE:'Tender Fee',EMD_CHALLAN:'EMD by Challan',EMD_BG:'EMD by Bank Guarantee',FINANCIAL_DOCUMENTS:'Financial Documents',POWER_OF_ATTORNEY:'Power of Attorney',DECLARATION:'Declaration / Undertaking',HR_DOCUMENTS:'HR Documents',FEE:'Fee routing',EMD:'EMD routing',PACE:'PACE',BANK_GUARANTEE:'Bank Guarantee'};
+const requestTypes:Record<string,string>={TENDER_FEE:'Tender Fee',EMD_CHALLAN:'EMD by Challan',EMD_BG:'EMD by Bank Guarantee',FINANCIAL_DOCUMENTS:'Financial Documents',POWER_OF_ATTORNEY:'Power of Attorney',DECLARATION:'Declaration / Undertaking',HR_DOCUMENTS:'CVs',FEE:'Fee routing',EMD:'EMD routing',PACE:'PACE',BANK_GUARANTEE:'Bank Guarantee'};
 const roles:[string,string][]=[['BID_TEAM','Member'],['ADMIN','Admin']];
 const categories=['generated_challan','checklist','bg_format','ca_certificate','final_approval','poa_format','executed_poa','required_document_format','rfp','ep_approval','bg_copy','rfp_format','financial_documents','signed_declaration','hr_certificate'];
 type Step={id?:number;step_order:number;name:string;step_kind:'APPROVAL'|'ACTION';assigned_role:string;requires_fields:string[]};

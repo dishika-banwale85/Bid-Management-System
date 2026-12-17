@@ -7,7 +7,7 @@ from sqlalchemy import delete,select
 from sqlalchemy.orm import Session,selectinload
 from app.db import get_db
 from app.models import ComplianceRequest,User,Bid,BidChecklistNA,Document,RequestStatus,RequestStep,StepStatus,AuditLog,StepKind
-from app.schemas.requests import RequestCreate,RequestUpdate,DecisionIn,ActionIn,RefundReceivedIn,OmsPaceRedflagData
+from app.schemas.requests import RequestCreate,RequestUpdate,RequestStatusUpdate,DecisionIn,ActionIn,RefundReceivedIn,OmsPaceRedflagData
 from app.core.security import current_user
 from app.core.entered_by import current_entered_by,require_entered_by
 from app.core.config import UPLOAD_DIR,MAX_UPLOAD_MB
@@ -24,17 +24,16 @@ def _active_request(db:Session,request_id:int,lock:bool=False):
     if lock:statement=statement.with_for_update(of=ComplianceRequest)
     return db.scalar(statement)
 
+def _request_status(value):
+    return RequestStatus.IN_APPROVAL if value=="PENDING" else RequestStatus(value)
+
 def _sanitize_draft_form(value):
     if not isinstance(value,dict):
         raise HTTPException(422,detail={"error":"validation_error","message":"form_data must be an object"})
     return value
 
 def _mail_tracking_dates(value,existing=None):
-    result=dict(value or {});previous=existing or {}
-    for status,date_key in (("mail_sent","mail_sent_on"),("mail_received","mail_received_on")):
-        if result.get(status)=="Yes" and not result.get(date_key):
-            result[date_key]=previous.get(date_key) or date.today().isoformat()
-    return result
+    return dict(value or {})
 
 def _form_for_user(form,user,owner_id):
     return dict(form or {})
@@ -118,7 +117,7 @@ def create_request(data:RequestCreate,db:Session=Depends(get_db),user:User=Depen
         raise HTTPException(422,detail={"error":"invalid_request_type","message":"Unknown request type"})
     bid=get_active_bid(db,data.bid_id)
     if not bid: raise HTTPException(404,detail={"error":"not_found","message":"Bid not found"})
-    initial_status=RequestStatus.SUBMITTED if data.mode=="SAVE" else RequestStatus.DRAFT
+    initial_status=RequestStatus.DRAFT if data.mode=="DRAFT" else _request_status(data.status or "SAVED")
     req=ComplianceRequest(bid_id=data.bid_id,type=data.type,status=initial_status,form_data=_mail_tracking_dates(_sanitize_draft_form(data.form_data)),created_by=user.id);db.add(req);db.flush()
     action="REQUEST_SAVED" if data.mode=="SAVE" else "DRAFT_SAVED"
     db.add(AuditLog(user_id=user.id,action=action,request_id=req.id,entity_id=req.id,old_status=None,new_status=initial_status.value,detail={"type":data.type,"mode":data.mode}));db.commit();db.refresh(req);return _detail(req,user)
@@ -167,11 +166,21 @@ def update_request(request_id:int,data:RequestUpdate,db:Session=Depends(get_db),
     req.form_data=_mail_tracking_dates(_sanitize_draft_form(data.form_data),old_data)
     if data.mode=="DRAFT":
         req.status=RequestStatus.DRAFT
-    elif req.status==RequestStatus.DRAFT:
-        req.status=RequestStatus.SUBMITTED
     req.updated_by_name=current_entered_by.get()
     action="DRAFT_SAVED" if data.mode=="DRAFT" else "REQUEST_SAVED"
     db.add(AuditLog(user_id=user.id,action=action,request_id=req.id,entity_type="ComplianceRequest",entity_id=req.id,old_status=old_status,new_status=req.status.value,detail={"mode":data.mode}));db.commit();db.refresh(req);return _detail(req,user)
+
+@router.patch("/{request_id}/status",dependencies=[Depends(require_entered_by)])
+def update_request_status(request_id:int,data:RequestStatusUpdate,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    req=_active_request(db,request_id,lock=True)
+    if not req: raise HTTPException(404,detail={"error":"not_found","message":"Request not found"})
+    _check_request_version(req,data.updated_at,data.force)
+    old_status=req.status
+    req.status=_request_status(data.status)
+    req.updated_by_name=current_entered_by.get()
+    req.updated_at=datetime.now(timezone.utc)
+    db.add(AuditLog(user_id=user.id,action="STATUS_CHANGED",request_id=req.id,entity_type="ComplianceRequest",entity_id=req.id,old_status=old_status.value,new_status=req.status.value,detail={"status_only":True}))
+    db.commit();db.refresh(req);return _detail(req,user)
 
 @router.get("/{request_id}")
 def get_request(request_id:int,db:Session=Depends(get_db),user:User=Depends(current_user)):

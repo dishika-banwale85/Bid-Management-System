@@ -4,7 +4,7 @@ import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {Check, Download, FileText, Plus, Upload} from 'lucide-react';
 import {api, fetchBidChecklist, setChecklistApplicable, uploadDocument, type BidChecklistDocument, type BidChecklistRequest, type BidChecklistType} from '../api/client';
 
-const typeNames:Record<string,string>={TENDER_FEE:'Tender Fee',EMD_CHALLAN:'EMD by Challan',EMD_BG:'EMD by Bank Guarantee',FINANCIAL_DOCUMENTS:'Financial Documents',POWER_OF_ATTORNEY:'Power of Attorney',DECLARATION:'Declaration / Undertaking / Self Declaration',HR_DOCUMENTS:'HR Documents'};
+const typeNames:Record<string,string>={TENDER_FEE:'Tender Fee',EMD_CHALLAN:'EMD by Challan',EMD_BG:'EMD by Bank Guarantee',FINANCIAL_DOCUMENTS:'Financial Documents',POWER_OF_ATTORNEY:'Power of Attorney',DECLARATION:'Declaration / Undertaking / Self Declaration',HR_DOCUMENTS:'CVs'};
 const stateNames:Record<string,string>={NOT_STARTED:'Not started',DRAFT:'Draft',REJECTED:'Draft',SUBMITTED:'Submitted',IN_APPROVAL:'Submitted',COMPLETED:'Completed',NOT_APPLICABLE:'Not applicable'};
 const stateStyles:Record<string,string>={NOT_STARTED:'bg-slate-100 text-slate-600',DRAFT:'bg-amber-100 text-amber-800',REJECTED:'bg-amber-100 text-amber-800',SUBMITTED:'bg-blue-100 text-blue-800',IN_APPROVAL:'bg-blue-100 text-blue-800',COMPLETED:'bg-emerald-100 text-emerald-800',NOT_APPLICABLE:'bg-slate-100 text-slate-500'};
 const requiredKeys:Record<string,string[]>={TENDER_FEE:['generated_challan','checklist'],EMD_CHALLAN:['generated_challan','checklist'],EMD_BG:['bg_format','checklist'],FINANCIAL_DOCUMENTS:['rfp','ca_certificate'],POWER_OF_ATTORNEY:['poa_format','executed_poa'],DECLARATION:['required_document_format'],HR_DOCUMENTS:['rfp']};
